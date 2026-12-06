@@ -1,0 +1,1127 @@
+"""Kestrel — "Properties" dialog (General, Permissions, Checksums, Details tabs)
+and choice of the application used to open files (system .desktop files)."""
+from __future__ import annotations
+
+import configparser
+import grp
+import hashlib
+import json
+import os
+import pwd
+import shlex
+import shutil
+import stat
+import subprocess
+import threading
+import time
+
+from PySide6.QtCore import QDateTime, QLocale, QMimeDatabase, QObject, QSize, Qt, Signal, Slot
+from PySide6.QtGui import QIcon, QImageReader
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
+                               QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget,
+                               QListWidgetItem, QMessageBox, QProgressBar,
+                               QPushButton, QTabWidget, QVBoxLayout, QWidget)
+
+from .core import APP_NAME, HOME
+from .look import T, icon_for, smooth, ui_icon
+
+FR = QLocale(QLocale.French, QLocale.France)
+
+
+def size_fr(n: int) -> str:
+    """Format a size the way Dolphin does: "3,0 Gio (3 167 970 198 octets)"."""
+    v = float(n)
+    for unit in ("octets", "Kio", "Mio", "Gio", "Tio"):
+        if v < 1024 or unit == "Tio":
+            short = f"{int(v)} {unit}" if unit == "octets" else f"{v:.1f} {unit}".replace(".", ",")
+            break
+        v /= 1024
+    full = f"{n:,}".replace(",", " ")
+    return short if unit == "octets" else f"{short} ({full} octets)"
+
+
+def date_fr(ts: float | None) -> str:
+    """Format a timestamp as a long French date, or an em dash if missing."""
+    if not ts:
+        return "—"
+    s = FR.toString(QDateTime.fromSecsSinceEpoch(int(ts)), "dddd d MMMM yyyy HH:mm:ss")
+    return s
+
+
+def birth_time(path: str) -> float | None:
+    """Return the file creation time if the filesystem provides it, else None."""
+    try:
+        st = os.stat(path, follow_symlinks=False)
+        bt = getattr(st, "st_birthtime", None)
+        if bt:
+            return bt
+    except OSError:
+        return None
+    from PySide6.QtCore import QFileInfo
+    b = QFileInfo(path).birthTime()
+    return b.toSecsSinceEpoch() if b.isValid() else None
+
+
+# --------------------------------------------------------------------------
+# Applications (.desktop)
+# --------------------------------------------------------------------------
+def _app_dirs():
+    """Return existing XDG, Flatpak and Snap application directories, highest priority first."""
+    dirs = [os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share"), "applications")]
+    for d in (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":"):
+        dirs.append(os.path.join(d, "applications"))
+    dirs += ["/var/lib/flatpak/exports/share/applications",
+             os.path.join(HOME, ".local/share/flatpak/exports/share/applications"),
+             "/var/lib/snapd/desktop/applications"]
+    seen, out = set(), []
+    for d in dirs:
+        if d not in seen and os.path.isdir(d):
+            seen.add(d)
+            out.append(d)
+    return out
+
+
+def clean_env() -> dict:
+    """Return an environment for launching an external application, without AppImage-specific variables."""
+    env = dict(os.environ)
+    for k in ("APPDIR", "APPIMAGE", "ARGV0", "OWD", "PYTHONHOME", "PYTHONPATH", "QT_PLUGIN_PATH",
+              "QML2_IMPORT_PATH", "LD_PRELOAD"):
+        env.pop(k, None)
+    if "APPDIR" in os.environ and "LD_LIBRARY_PATH" in env:
+        env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
+class DesktopApp:
+    """An application described by a .desktop file, able to build its command line and launch it."""
+    def __init__(self, did, path, name, icon, exec_, mimes, nodisplay, terminal=False, workdir=""):
+        self.id, self.path, self.name, self.icon, self.exec, self.mimes, self.nodisplay = (
+            did, path, name, icon, exec_, mimes, nodisplay)
+        self.terminal, self.workdir = terminal, workdir
+
+    def qicon(self) -> QIcon:
+        """Return the application's icon."""
+        return app_icon(self.icon)
+
+    def command(self, paths: list[str]) -> list[str]:
+        """Build the command line from the Exec key, expanding field codes (%f, %F, %u, %U…)."""
+        try:
+            parts = shlex.split(self.exec)
+        except ValueError:
+            parts = self.exec.split()
+        out, used = [], False
+        single = "%f" in parts or "%u" in parts
+        for p in parts:
+            if p in ("@@", "@@u", "@@f"):          # marqueurs des lanceurs Flatpak
+                continue
+            if p in ("%f", "%u"):
+                out.append(paths[0])
+                used = True
+            elif p in ("%F", "%U"):
+                out.extend(paths)
+                used = True
+            elif p == "%i":
+                if self.icon:
+                    out += ["--icon", self.icon]
+            elif p == "%c":
+                out.append(self.name)
+            elif p == "%k":
+                out.append(self.path)
+            elif p in ("%d", "%D", "%n", "%N", "%v", "%m"):
+                continue
+            else:
+                out.append(p.replace("%%", "%"))
+        if not used:
+            out.extend(paths)
+        self._single = single
+        return out
+
+    def launch(self, paths: list[str]) -> bool:
+        """Launch the application on paths (one instance per file for %f/%u); return False on failure."""
+        cmds = []
+        base = self.command(paths)
+        if getattr(self, "_single", False) and len(paths) > 1:
+            cmds = [self.command([p]) for p in paths]     # %f / %u : une instance par fichier
+        else:
+            cmds = [base]
+        ok = True
+        for cmd in cmds:
+            if self.terminal:
+                term = next((t for t in ("x-terminal-emulator", "konsole", "gnome-terminal", "xfce4-terminal",
+                                         "kitty", "alacritty", "xterm") if shutil.which(t)), None)
+                if term:
+                    cmd = [term, "-e"] + cmd
+            try:
+                subprocess.Popen(cmd, start_new_session=True, env=clean_env(),
+                                 cwd=self.workdir if self.workdir and os.path.isdir(self.workdir) else None,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                ok = False
+        return ok
+
+
+def open_files(paths: list[str], fallback=None) -> None:
+    """Open files with their registered default application (mimeapps.list).
+    When no application is known, let the system decide (fallback)."""
+    db = QMimeDatabase()
+    groups: dict[str, list[str]] = {}
+    for p in paths:
+        groups.setdefault(db.mimeTypeForFile(p).name(), []).append(p)
+    for mime, files in groups.items():
+        app = default_app(mime)
+        if app is not None and app.launch(files):
+            continue
+        if fallback:
+            for f in files:
+                fallback(f)
+
+
+_APPS: dict[str, DesktopApp] | None = None
+
+
+def all_apps() -> dict[str, DesktopApp]:
+    """Parse and cache all installed .desktop applications, keyed by desktop file ID."""
+    global _APPS
+    if _APPS is not None:
+        return _APPS
+    apps: dict[str, DesktopApp] = {}
+    lang = (QLocale().name() or "fr_FR")
+    for base in reversed(_app_dirs()):  # les dossiers prioritaires écrasent les autres
+        for root, _d, files in os.walk(base):
+            for f in files:
+                if not f.endswith(".desktop"):
+                    continue
+                path = os.path.join(root, f)
+                did = os.path.relpath(path, base).replace("/", "-")
+                cp = configparser.ConfigParser(interpolation=None, strict=False)
+                cp.optionxform = str
+                try:
+                    cp.read(path, encoding="utf-8")
+                    e = cp["Desktop Entry"]
+                except (configparser.Error, KeyError, UnicodeDecodeError):
+                    continue
+                if e.get("Type", "Application") != "Application" or not e.get("Exec"):
+                    continue
+                name = e.get(f"Name[{lang}]") or e.get(f"Name[{lang[:2]}]") or e.get("Name") or did
+                apps[did] = DesktopApp(did, path, name, e.get("Icon", ""), e.get("Exec", ""),
+                                       [m for m in e.get("MimeType", "").split(";") if m],
+                                       e.get("NoDisplay", "false").lower() == "true"
+                                       or e.get("Hidden", "false").lower() == "true",
+                                       e.get("Terminal", "false").lower() == "true", e.get("Path", ""))
+    _APPS = apps
+    return apps
+
+
+def app_icon(name: str) -> QIcon:
+    """Resolve an application icon from a path, the icon theme or common icon directories."""
+    if not name:
+        return ui_icon("open")
+    if os.path.isabs(name) and os.path.exists(name):
+        return QIcon(name)
+    ic = QIcon.fromTheme(name)
+    if not ic.isNull():
+        return ic
+    for base in ("/usr/share/icons/hicolor", "/usr/share/icons/breeze", "/usr/share/icons/Adwaita",
+                 os.path.join(HOME, ".local/share/icons/hicolor"), "/var/lib/flatpak/exports/share/icons/hicolor"):
+        for sub in ("scalable/apps", "256x256/apps", "128x128/apps", "64x64/apps", "48x48/apps", "apps/48"):
+            for ext in (".svg", ".png"):
+                p = os.path.join(base, sub, name + ext)
+                if os.path.exists(p):
+                    return QIcon(p)
+    for ext in (".png", ".svg", ".xpm"):
+        p = os.path.join("/usr/share/pixmaps", name + ext)
+        if os.path.exists(p):
+            return QIcon(p)
+    return ui_icon("open")
+
+
+# --------------------------------------------------------------------------
+# Associations type → application (norme XDG « mimeapps.list »), sans dépendre de xdg-mime
+# --------------------------------------------------------------------------
+def mime_names(mime: str) -> list[str]:
+    """Return the MIME name, its canonical name and aliases (e.g. video/matroska ⇄ video/x-matroska)."""
+    db = QMimeDatabase()
+    mt = db.mimeTypeForName(mime)
+    names = [mime]
+    if mt.isValid():
+        for n in [mt.name()] + list(mt.aliases()):
+            if n not in names:
+                names.append(n)
+    # alias connus absents de certaines versions de shared-mime-info
+    extra = {"video/matroska": "video/x-matroska", "video/x-matroska": "video/matroska",
+             "audio/matroska": "audio/x-matroska", "audio/x-matroska": "audio/matroska"}
+    if mime in extra and extra[mime] not in names:
+        names.append(extra[mime])
+    return names
+
+
+def _config_home():
+    """Return the XDG config home directory."""
+    return os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+
+
+def _mimeapps_files() -> list[str]:
+    """Return existing mimeapps.list/defaults.list files in XDG lookup order."""
+    desktops = [d.lower() for d in (os.environ.get("XDG_CURRENT_DESKTOP") or "").split(":") if d]
+    cfg_dirs = [_config_home()] + (os.environ.get("XDG_CONFIG_DIRS") or "/etc/xdg").split(":")
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share")
+    data_dirs = [data_home] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    files = []
+    for d in cfg_dirs:
+        files += [os.path.join(d, f"{de}-mimeapps.list") for de in desktops] + [os.path.join(d, "mimeapps.list")]
+    for d in data_dirs:
+        ad = os.path.join(d, "applications")
+        files += [os.path.join(ad, f"{de}-mimeapps.list") for de in desktops]
+        files += [os.path.join(ad, "mimeapps.list"), os.path.join(ad, "defaults.list")]
+    return [f for f in files if os.path.isfile(f)]
+
+
+def _read_list(path):
+    """Parse a mimeapps.list-style file, or return None on error."""
+    cp = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",))
+    cp.optionxform = str
+    try:
+        cp.read(path, encoding="utf-8")
+    except (configparser.Error, UnicodeDecodeError):
+        return None
+    return cp
+
+
+def default_app(mime: str) -> DesktopApp | None:
+    """Return the default application for a MIME type following the XDG mimeapps rules."""
+    apps = all_apps()
+    names = mime_names(mime)
+    removed: set[str] = set()
+    for f in _mimeapps_files():
+        cp = _read_list(f)
+        if cp is None:
+            continue
+        for sec in ("Default Applications",):
+            if cp.has_section(sec):
+                for n in names:
+                    for did in cp.get(sec, n, fallback="").split(";"):
+                        did = did.strip()
+                        if did and did in apps and did not in removed:
+                            return apps[did]
+        if cp.has_section("Removed Associations"):
+            for n in names:
+                removed |= {x for x in cp.get("Removed Associations", n, fallback="").split(";") if x}
+    # sinon : première application ajoutée puis première qui déclare le type
+    for f in _mimeapps_files():
+        cp = _read_list(f)
+        if cp is not None and cp.has_section("Added Associations"):
+            for n in names:
+                for did in cp.get("Added Associations", n, fallback="").split(";"):
+                    if did.strip() in apps and did.strip() not in removed:
+                        return apps[did.strip()]
+    rec, _ = apps_for(mime)
+    return rec[0] if rec else None
+
+
+def apps_for(mime_name: str) -> tuple[list[DesktopApp], list[DesktopApp]]:
+    """Return (applications recommended for this type, all the others), sorted by name."""
+    db = QMimeDatabase()
+    names = set(mime_names(mime_name))
+    for n in list(names):
+        mt = db.mimeTypeForName(n)
+        if mt.isValid():
+            for anc in mt.allAncestors():
+                if anc != "application/octet-stream":
+                    names |= set(mime_names(anc))
+    rec, other = [], []
+    for a in all_apps().values():
+        if a.nodisplay:
+            continue
+        (rec if names & set(a.mimes) else other).append(a)
+    key = lambda a: a.name.lower()  # noqa: E731
+    return sorted(rec, key=key), sorted(other, key=key)
+
+
+def set_default_app(app: DesktopApp, mime: str) -> bool:
+    """Write the association to ~/.config/mimeapps.list (read by KDE, GNOME, xdg-open…)."""
+    path = os.path.join(_config_home(), "mimeapps.list")
+    cp = _read_list(path) if os.path.exists(path) else None
+    if cp is None:
+        cp = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",))
+        cp.optionxform = str
+    for sec in ("Default Applications", "Added Associations"):
+        if not cp.has_section(sec):
+            cp.add_section(sec)
+    for n in mime_names(mime):
+        cp.set("Default Applications", n, app.id)
+        added = [x for x in cp.get("Added Associations", n, fallback="").split(";") if x and x != app.id]
+        cp.set("Added Associations", n, ";".join([app.id] + added) + ";")
+        if cp.has_section("Removed Associations") and cp.has_option("Removed Associations", n):
+            rem = [x for x in cp.get("Removed Associations", n).split(";") if x and x != app.id]
+            if rem:
+                cp.set("Removed Associations", n, ";".join(rem) + ";")
+            else:
+                cp.remove_option("Removed Associations", n)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".kestrel-tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            cp.write(fh, space_around_delimiters=False)
+        os.replace(tmp, path)
+    except OSError:
+        return False
+    # le fichier spécifique au bureau (ex. kde-mimeapps.list) a priorité : on le met à jour s'il existe
+    for de in [d.lower() for d in (os.environ.get("XDG_CURRENT_DESKTOP") or "").split(":") if d]:
+        dp = os.path.join(_config_home(), f"{de}-mimeapps.list")
+        if os.path.isfile(dp):
+            dcp = _read_list(dp)
+            if dcp is not None and dcp.has_section("Default Applications"):
+                for n in mime_names(mime):
+                    if dcp.has_option("Default Applications", n):
+                        dcp.set("Default Applications", n, app.id)
+                try:
+                    with open(dp, "w", encoding="utf-8") as fh:
+                        dcp.write(fh, space_around_delimiters=False)
+                except OSError:
+                    pass
+    # prévenir KDE pour que Dolphin et les autres applications le voient tout de suite
+    for tool in ("kbuildsycoca6", "kbuildsycoca5"):
+        if shutil.which(tool):
+            try:
+                subprocess.Popen([tool], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+            except OSError:
+                pass
+            break
+    return True
+
+
+class AppChooser(QDialog):
+    """Application picker, for "Open with…" or for changing the default association."""
+
+    def __init__(self, parent, mime_name: str, mime_comment: str, file_label: str, open_mode: bool):
+        super().__init__(parent)
+        self.setWindowTitle("Ouvrir avec" if open_mode else "Choisir l'application par défaut")
+        self.resize(460, 560)
+        self.mime = mime_name
+        lay = QVBoxLayout(self)
+        lbl = QLabel(f"Choisissez l'application pour ouvrir <b>{file_label}</b><br>"
+                     f"<span style='color:{T['dim']}'>Type : {mime_comment} ({mime_name})</span>")
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Rechercher une application…")
+        self.search.setClearButtonEnabled(True)
+        self.search.addAction(ui_icon("search", T["dim"]), QLineEdit.LeadingPosition)
+        self.search.textChanged.connect(self._filter)
+        lay.addWidget(self.search)
+        self.list = QListWidget()
+        self.list.setIconSize(QSize(24, 24))
+        smooth(self.list)
+        self.list.itemDoubleClicked.connect(lambda _: self.accept())
+        lay.addWidget(self.list, 1)
+        self.remember = QCheckBox("Toujours utiliser cette application pour ce type de fichier")
+        self.remember.setChecked(not open_mode)
+        lay.addWidget(self.remember)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Ouvrir" if open_mode else "Valider")
+        bb.button(QDialogButtonBox.Cancel).setText("Annuler")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        rec, other = apps_for(mime_name)
+        cur = default_app(mime_name)
+        self._add_header("Applications recommandées")
+        for a in rec:
+            self._add_app(a, a is cur)
+        if not rec:
+            self._add_header("  (aucune application déclarée pour ce type)")
+        self._add_header("Autres applications")
+        for a in other:
+            self._add_app(a, False)
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            if it.data(Qt.UserRole) is not None:
+                self.list.setCurrentItem(it)
+                break
+        if cur:
+            for i in range(self.list.count()):
+                if self.list.item(i).data(Qt.UserRole) is cur:
+                    self.list.setCurrentRow(i)
+
+    def _add_header(self, text):
+        """Append a bold, non-selectable section header to the list."""
+        it = QListWidgetItem(text)
+        it.setFlags(Qt.NoItemFlags)
+        f = it.font()
+        f.setBold(True)
+        it.setFont(f)
+        self.list.addItem(it)
+
+    def _add_app(self, a, is_default):
+        """Append an application entry to the list."""
+        it = QListWidgetItem(a.qicon(), a.name + ("   (par défaut)" if is_default else ""))
+        it.setData(Qt.UserRole, a)
+        it.setToolTip(a.exec)
+        self.list.addItem(it)
+
+    def _filter(self, text):
+        """Hide applications whose name does not match the search text."""
+        q = text.strip().lower()
+        for i in range(self.list.count()):
+            it = self.list.item(i)
+            a = it.data(Qt.UserRole)
+            it.setHidden(bool(q) and (a is None or q not in a.name.lower()))
+
+    def chosen(self) -> DesktopApp | None:
+        """Return the selected application, or None."""
+        it = self.list.currentItem()
+        return it.data(Qt.UserRole) if it else None
+
+
+# --------------------------------------------------------------------------
+# Fenêtre Propriétés
+# --------------------------------------------------------------------------
+class _Bridge(QObject):
+    """Signals used by worker threads to hand results back to the dialog in the GUI thread."""
+    sizeProgress = Signal(int, int, int, bool)       # octets, fichiers, dossiers, terminé
+    hashProgress = Signal(str, int)                  # algo, pourcentage
+    hashDone = Signal(str, str)                      # algo, valeur hexadécimale
+    details = Signal(list)
+
+
+FILE_PERMS = [("Interdit", 0), ("Lecture seule", 4), ("Lecture et écriture", 6)]
+DIR_PERMS = [("Interdit", 0), ("Peut afficher le contenu", 5), ("Peut afficher et modifier le contenu", 7)]
+
+
+class PropertiesDialog(QDialog):
+    """Properties dialog for one or several paths: General, Permissions, Checksums and Details tabs.
+    Changes (permissions, group, rename) are applied on OK."""
+    def __init__(self, win, paths: list[str]):
+        super().__init__(win)
+        self.win = win
+        self.paths = [os.path.normpath(p) for p in paths]
+        self.single = len(self.paths) == 1
+        self.path = self.paths[0]
+        self._alive = True
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.mime_db = QMimeDatabase()
+        name = os.path.basename(self.path) or self.path
+        self.setWindowTitle(f"Propriétés de {name}" if self.single else f"Propriétés de {len(self.paths)} éléments")
+        self.resize(560, 600)
+        try:
+            self.st = os.lstat(self.path)
+        except OSError as e:
+            self.st = None
+            QMessageBox.warning(win, APP_NAME, str(e))
+        self.is_dir = self.single and os.path.isdir(self.path)
+        self.mt = self.mime_db.mimeTypeForFile(self.path)
+        self.bridge = _Bridge(self)
+        self.bridge.sizeProgress.connect(self._size_progress)
+        self.bridge.hashProgress.connect(self._hash_progress)
+        self.bridge.hashDone.connect(self._hash_done)
+        self.bridge.details.connect(self._details_ready)
+
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(False)
+        self.tabs.addTab(self._general(), "Général")
+        self.tabs.addTab(self._perms(), "Droits d'accès")
+        self.hash_tab = self.tabs.addTab(self._checksums(), "Sommes de contrôle")
+        self.tabs.setTabEnabled(self.hash_tab, self.single and not self.is_dir and self.st is not None
+                                and stat.S_ISREG(self.st.st_mode))
+        self.tabs.addTab(self._details(), "Détails")
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Ok")
+        bb.button(QDialogButtonBox.Ok).setIcon(ui_icon("check"))
+        bb.button(QDialogButtonBox.Cancel).setText("Annuler")
+        bb.button(QDialogButtonBox.Cancel).setIcon(ui_icon("close"))
+        bb.accepted.connect(self._apply)
+        bb.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(self.tabs, 1)
+        lay.addWidget(bb)
+        if self.is_dir or not self.single:
+            threading.Thread(target=self._size_worker, daemon=True).start()
+
+    def done(self, r):
+        """Mark the dialog as closed so worker threads stop, then close it."""
+        self._alive = False
+        super().done(r)
+
+    # ----- Général
+    def _row(self, form, key, value, selectable=True):
+        """Add a "key: value" row to a form and return the value widget."""
+        v = value if isinstance(value, QWidget) else QLabel(value)
+        if isinstance(v, QLabel):
+            v.setWordWrap(True)
+            if selectable:
+                v.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        k = QLabel(key + " :")
+        k.setObjectName("infoKey")
+        form.addRow(k, v)
+        return v
+
+    def _sep(self, form):
+        """Add a horizontal separator line to a form."""
+        f = QFrame()
+        f.setFrameShape(QFrame.HLine)
+        f.setStyleSheet(f"color: {T['border']}")
+        form.addRow(f)
+
+    def _general(self):
+        """Build the General tab: name, type, location, sizes, dates and device usage."""
+        w = QWidget()
+        form = QFormLayout(w)
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(9)
+        form.setContentsMargins(18, 18, 18, 18)
+        top = QHBoxLayout()
+        icon = QLabel()
+        icon.setPixmap(icon_for(self.path, self.is_dir).pixmap(56, 56) if self.single
+                       else ui_icon("copy").pixmap(48, 48))
+        icon.setFixedSize(64, 64)
+        icon.setAlignment(Qt.AlignCenter)
+        self.name_edit = QLineEdit(os.path.basename(self.path) if self.single else f"{len(self.paths)} éléments")
+        self.name_edit.setEnabled(self.single and self.path != "/")
+        top.addWidget(icon)
+        top.addWidget(self.name_edit, 1)
+        form.addRow(top)
+        self._sep(form)
+        st = self.st
+        if self.single:
+            comment = "Dossier" if self.is_dir else (self.mt.comment() or self.mt.name())
+            self._row(form, "Type", comment)
+            if self.is_dir:
+                self.content_lbl = self._row(form, "Contenu", "Calcul en cours…")
+            else:
+                self._row(form, "Contenu", self.mt.name())
+            if st and stat.S_ISLNK(st.st_mode):
+                self._row(form, "Lien vers", os.readlink(self.path))
+            if not self.is_dir:
+                self._open_with_row(form)
+        else:
+            nd = sum(1 for p in self.paths if os.path.isdir(p))
+            self._row(form, "Type", f"{len(self.paths) - nd} fichier(s), {nd} dossier(s)")
+            self.content_lbl = self._row(form, "Contenu", "Calcul en cours…")
+        self._sep(form)
+        self._row(form, "Emplacement", os.path.dirname(self.path) or "/")
+        if self.single and not self.is_dir and st:
+            self._row(form, "Taille", size_fr(st.st_size))
+            self._row(form, "Taille sur disque", size_fr(st.st_blocks * 512))
+        else:
+            self.size_lbl = self._row(form, "Taille", "Calcul en cours…")
+            self.disk_lbl = self._row(form, "Taille sur disque", "Calcul en cours…")
+        if self.single and st:
+            self._sep(form)
+            self._row(form, "Création", date_fr(birth_time(self.path)))
+            self._row(form, "Modification", date_fr(st.st_mtime))
+            self._row(form, "Accès", date_fr(st.st_atime))
+        if self.single:
+            from PySide6.QtCore import QStorageInfo
+            si = QStorageInfo(self.path)
+            if si.isValid() and si.bytesTotal():
+                self._sep(form)
+                used = si.bytesTotal() - si.bytesAvailable()
+                bar = QProgressBar()
+                bar.setRange(0, 1000)
+                bar.setValue(int(used / si.bytesTotal() * 1000))
+                bar.setTextVisible(False)
+                bar.setFixedHeight(8)
+                box = QWidget()
+                bl = QVBoxLayout(box)
+                bl.setContentsMargins(0, 0, 0, 0)
+                bl.setSpacing(4)
+                bl.addWidget(QLabel(f"{si.displayName() or si.rootPath()} ({bytes(si.fileSystemType()).decode()})"))
+                bl.addWidget(bar)
+                free = QLabel(f"{size_fr(si.bytesAvailable()).split(' (')[0]} libres sur "
+                              f"{size_fr(si.bytesTotal()).split(' (')[0]}")
+                free.setObjectName("infoKey")
+                bl.addWidget(free)
+                self._row(form, "Périphérique", box)
+        return w
+
+    def _open_with_row(self, form):
+        """Add the "Open with" row showing the default application and a change button."""
+        box = QWidget()
+        hl = QHBoxLayout(box)
+        hl.setContentsMargins(0, 0, 0, 0)
+        self.app_icon_lbl = QLabel()
+        self.app_name_lbl = QLabel()
+        btn = QPushButton(ui_icon("rename"), "Modifier…")
+        btn.clicked.connect(self._change_app)
+        hl.addWidget(self.app_icon_lbl)
+        hl.addWidget(self.app_name_lbl, 1)
+        hl.addWidget(btn)
+        self._row(form, "Ouvrir avec", box)
+        self._refresh_app()
+
+    def _refresh_app(self):
+        """Update the "Open with" row with the current default application."""
+        a = default_app(self.mt.name())
+        if a:
+            self.app_icon_lbl.setPixmap(a.qicon().pixmap(20, 20))
+            self.app_name_lbl.setText(a.name)
+        else:
+            self.app_icon_lbl.clear()
+            self.app_name_lbl.setText("Aucune application par défaut")
+
+    def _change_app(self):
+        """Let the user pick a new default application for this file type."""
+        dlg = AppChooser(self, self.mt.name(), self.mt.comment(), os.path.basename(self.path), open_mode=False)
+        if dlg.exec() == QDialog.Accepted and dlg.chosen():
+            if set_default_app(dlg.chosen(), self.mt.name()):
+                self._refresh_app()
+            else:
+                QMessageBox.warning(self, APP_NAME, "Impossible d'écrire ~/.config/mimeapps.list.")
+
+    def _size_worker(self):
+        """Compute total size, disk usage and item counts recursively (worker thread)."""
+        total = disk = files = dirs = 0
+        last = time.monotonic()
+        stack = []
+        for p in self.paths:
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                stack.append(p)
+                if not self.single:
+                    dirs += 1
+            else:
+                files += 1
+                total += st.st_size
+                disk += st.st_blocks * 512
+        while stack and self._alive:
+            d = stack.pop()
+            try:
+                with os.scandir(d) as it:
+                    for e in it:
+                        try:
+                            st = e.stat(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if stat.S_ISDIR(st.st_mode):
+                            dirs += 1
+                            stack.append(e.path)
+                        else:
+                            files += 1
+                            total += st.st_size
+                            disk += st.st_blocks * 512
+            except OSError:
+                continue
+            if time.monotonic() - last > 0.2:
+                last = time.monotonic()
+                self._disk = disk
+                self.bridge.sizeProgress.emit(total, files, dirs, False)
+        self._disk = disk
+        if self._alive:
+            self.bridge.sizeProgress.emit(total, files, dirs, True)
+
+    @Slot(int, int, int, bool)
+    def _size_progress(self, total, files, dirs, done):
+        """Display size computation progress in the General tab."""
+        suffix = "" if done else "  (calcul en cours…)"
+        def n(x):
+            return f"{x:,}".replace(",", "\u202f")
+        self.content_lbl.setText(f"{n(files)} fichier(s), {n(dirs)} sous-dossier(s)" + suffix)
+        self.size_lbl.setText(size_fr(total))
+        self.disk_lbl.setText(size_fr(getattr(self, "_disk", 0)))
+
+    # ----- Droits d'accès
+    def _perms(self):
+        """Build the Permissions tab: owner/group/other access, executable flag, ownership."""
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(18, 18, 18, 18)
+        st = self.st
+        mode = st.st_mode if st else 0
+        self.perm_opts = DIR_PERMS if self.is_dir else FILE_PERMS
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
+        title = QLabel("<b>Droits d'accès</b>")
+        lay.addWidget(title)
+        self.perm_boxes = []
+        for r, (label, shift) in enumerate((("Propriétaire", 6), ("Groupe", 3), ("Autres", 0))):
+            bits = (mode >> shift) & 7
+            cb = QComboBox()
+            for text, val in self.perm_opts:
+                cb.addItem(text, val)
+            norm = bits if self.is_dir else bits & 6
+            idx = next((i for i, (_, v) in enumerate(self.perm_opts) if v == norm), -1)
+            if idx < 0:
+                cb.addItem(f"Particulier ({self._rwx(bits)})", -1)
+                idx = cb.count() - 1
+            cb.setCurrentIndex(idx)
+            k = QLabel(label + " :")
+            k.setObjectName("infoKey")
+            grid.addWidget(k, r, 0, Qt.AlignRight)
+            grid.addWidget(cb, r, 1)
+            self.perm_boxes.append((cb, shift))
+        lay.addLayout(grid)
+        self.exec_cb = QCheckBox("Est exécutable")
+        self.exec_cb.setChecked(bool(mode & 0o100))
+        self.exec_cb.setVisible(not self.is_dir)
+        lay.addWidget(self.exec_cb)
+        self.recursive_cb = QCheckBox("Appliquer aussi au contenu du dossier")
+        self.recursive_cb.setVisible(self.is_dir)
+        lay.addWidget(self.recursive_cb)
+        lay.addSpacing(14)
+        lay.addWidget(QLabel("<b>Propriété</b>"))
+        og = QGridLayout()
+        og.setHorizontalSpacing(14)
+        og.setVerticalSpacing(10)
+        try:
+            owner = pwd.getpwuid(st.st_uid).pw_name if st else "?"
+        except KeyError:
+            owner = str(st.st_uid)
+        try:
+            group = grp.getgrgid(st.st_gid).gr_name if st else "?"
+        except KeyError:
+            group = str(st.st_gid)
+        k1 = QLabel("Utilisateur :")
+        k1.setObjectName("infoKey")
+        og.addWidget(k1, 0, 0, Qt.AlignRight)
+        og.addWidget(QLabel(owner), 0, 1)
+        k2 = QLabel("Groupe :")
+        k2.setObjectName("infoKey")
+        self.group_cb = QComboBox()
+        names = []
+        for gid in sorted(set(os.getgroups()) | {os.getgid()}):
+            try:
+                names.append(grp.getgrgid(gid).gr_name)
+            except KeyError:
+                pass
+        if group not in names:
+            names.insert(0, group)
+        self.group_cb.addItems(names)
+        self.group_cb.setCurrentText(group)
+        self.group_cb.setEnabled(st is not None and st.st_uid == os.getuid())
+        og.addWidget(k2, 1, 0, Qt.AlignRight)
+        og.addWidget(self.group_cb, 1, 1)
+        og.setColumnStretch(1, 1)
+        lay.addLayout(og)
+        lay.addSpacing(10)
+        self.mode_lbl = QLabel()
+        self.mode_lbl.setObjectName("infoKey")
+        lay.addWidget(self.mode_lbl)
+        lay.addStretch(1)
+        mine = st is not None and (st.st_uid == os.getuid() or os.getuid() == 0)
+        for cb, _ in self.perm_boxes:
+            cb.setEnabled(mine)
+            cb.currentIndexChanged.connect(self._update_mode_lbl)
+        self.exec_cb.setEnabled(mine)
+        self.exec_cb.toggled.connect(self._update_mode_lbl)
+        if not mine:
+            note = QLabel("Vous n'êtes pas le propriétaire : les droits ne peuvent pas être modifiés.")
+            note.setObjectName("infoKey")
+            lay.insertWidget(lay.count() - 1, note)
+        self._update_mode_lbl()
+        return w
+
+    @staticmethod
+    def _rwx(b):
+        """Return the rwx string for a 3-bit permission value."""
+        return ("r" if b & 4 else "-") + ("w" if b & 2 else "-") + ("x" if b & 1 else "-")
+
+    def _new_mode(self) -> int | None:
+        """Return the permission bits resulting from the current UI choices."""
+        if not self.st:
+            return None
+        mode = stat.S_IMODE(self.st.st_mode)
+        for cb, shift in self.perm_boxes:
+            val = cb.currentData()
+            if val == -1:
+                continue
+            bits = val
+            if not self.is_dir:
+                bits = val | (1 if (self.exec_cb.isChecked() and val & 4) else 0)
+            mode = (mode & ~(7 << shift)) | (bits << shift)
+        if not self.is_dir and self.exec_cb.isChecked():
+            mode |= 0o100
+        if not self.is_dir and not self.exec_cb.isChecked():
+            mode &= ~0o111
+        return mode
+
+    def _update_mode_lbl(self):
+        """Show the resulting symbolic and octal mode."""
+        m = self._new_mode()
+        if m is not None:
+            self.mode_lbl.setText(f"Mode : {stat.filemode((self.st.st_mode & ~0o7777) | m)}   ({m:04o})")
+
+    # ----- Sommes de contrôle
+    def _checksums(self):
+        """Build the Checksums tab: compare field and MD5/SHA-1/SHA-256/SHA-512 rows."""
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(18, 18, 18, 18)
+        lay.addWidget(QLabel("<b>Comparer</b>"))
+        self.compare = QLineEdit()
+        self.compare.setPlaceholderText("Collez ici la somme de contrôle attendue (MD5, SHA-1, SHA-256 ou SHA-512)")
+        self.compare.textChanged.connect(self._compare_changed)
+        lay.addWidget(self.compare)
+        self.compare_lbl = QLabel()
+        lay.addWidget(self.compare_lbl)
+        lay.addSpacing(10)
+        lay.addWidget(QLabel("<b>Calculer</b>"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
+        self.hash_rows = {}
+        for r, (algo, label) in enumerate((("md5", "MD5"), ("sha1", "SHA-1"), ("sha256", "SHA-256"),
+                                           ("sha512", "SHA-512"))):
+            k = QLabel(label + " :")
+            k.setObjectName("infoKey")
+            field = QLineEdit()
+            field.setReadOnly(True)
+            field.setFont(self._mono())
+            bar = QProgressBar()
+            bar.setRange(0, 100)
+            bar.setTextVisible(False)
+            bar.setFixedHeight(8)
+            bar.hide()
+            calc = QPushButton("Calculer")
+            calc.clicked.connect(lambda _=False, a=algo: self._start_hash(a))
+            copy = QPushButton(ui_icon("copy"), "")
+            copy.setToolTip("Copier")
+            copy.setEnabled(False)
+            copy.clicked.connect(lambda _=False, f=field: QApplication.clipboard().setText(f.text()))
+            cell = QVBoxLayout()
+            cell.setSpacing(2)
+            cell.addWidget(field)
+            cell.addWidget(bar)
+            grid.addWidget(k, r, 0, Qt.AlignRight)
+            grid.addLayout(cell, r, 1)
+            grid.addWidget(calc, r, 2)
+            grid.addWidget(copy, r, 3)
+            self.hash_rows[algo] = (field, bar, calc, copy)
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+        lay.addStretch(1)
+        return w
+
+    @staticmethod
+    def _mono():
+        """Return a small monospace font for hash fields."""
+        from PySide6.QtGui import QFont
+        f = QFont("monospace")
+        f.setStyleHint(QFont.Monospace)
+        f.setPointSize(9)
+        return f
+
+    def _start_hash(self, algo):
+        """Start computing a checksum in a background thread."""
+        field, bar, calc, copy = self.hash_rows[algo]
+        calc.setEnabled(False)
+        bar.setValue(0)
+        bar.show()
+        field.setText("Calcul en cours…")
+        threading.Thread(target=self._hash_worker, args=(algo,), daemon=True).start()
+
+    def _hash_worker(self, algo):
+        """Hash the file in 4 MiB chunks, reporting progress (worker thread)."""
+        h = hashlib.new(algo)
+        try:
+            size = os.path.getsize(self.path) or 1
+            done = 0
+            last = 0
+            with open(self.path, "rb") as fh:
+                while self._alive:
+                    chunk = fh.read(4 * 1024 * 1024)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+                    done += len(chunk)
+                    pct = int(done * 100 / size)
+                    if pct != last:
+                        last = pct
+                        self.bridge.hashProgress.emit(algo, pct)
+            if self._alive:
+                self.bridge.hashDone.emit(algo, h.hexdigest())
+        except OSError as e:
+            if self._alive:
+                self.bridge.hashDone.emit(algo, f"Erreur : {e}")
+
+    @Slot(str, int)
+    def _hash_progress(self, algo, pct):
+        """Update a checksum progress bar."""
+        self.hash_rows[algo][1].setValue(pct)
+
+    @Slot(str, str)
+    def _hash_done(self, algo, value):
+        """Show a computed checksum and re-run the comparison."""
+        field, bar, calc, copy = self.hash_rows[algo]
+        bar.hide()
+        field.setText(value)
+        field.setCursorPosition(0)
+        calc.setEnabled(True)
+        copy.setEnabled(not value.startswith("Erreur"))
+        self._compare_changed(self.compare.text())
+
+    def _compare_changed(self, text):
+        """Detect the algorithm from the pasted checksum length and compare, computing it if needed."""
+        t = text.strip().lower()
+        if not t:
+            self.compare_lbl.setText("")
+            return
+        algo = {32: "md5", 40: "sha1", 64: "sha256", 128: "sha512"}.get(len(t))
+        if not algo:
+            self.compare_lbl.setText(f"<span style='color:{T['danger']}'>Longueur non reconnue</span>")
+            return
+        field = self.hash_rows[algo][0]
+        if not field.text() or field.text().startswith(("Calcul", "Erreur")):
+            self.compare_lbl.setText(f"Somme {algo.upper()} reconnue — calcul…")
+            if self.hash_rows[algo][2].isEnabled():
+                self._start_hash(algo)
+            return
+        ok = field.text().lower() == t
+        self.compare_lbl.setText(
+            f"<span style='color:#3fbf7f'>✓ Les sommes de contrôle correspondent ({algo.upper()})</span>" if ok
+            else f"<span style='color:{T['danger']}'>✗ Les sommes de contrôle ne correspondent pas ({algo.upper()})</span>")
+
+    # ----- Détails
+    def _details(self):
+        """Build the Details tab: MIME, inode, device, image info, and media info via ffprobe."""
+        w = QWidget()
+        self.details_form = QFormLayout(w)
+        self.details_form.setLabelAlignment(Qt.AlignRight)
+        self.details_form.setHorizontalSpacing(14)
+        self.details_form.setVerticalSpacing(8)
+        self.details_form.setContentsMargins(18, 18, 18, 18)
+        st = self.st
+        rows = []
+        if self.single and st:
+            rows += [("Type MIME", self.mt.name()),
+                     ("Extensions connues", ", ".join(self.mt.suffixes()) or "—"),
+                     ("Inode", str(st.st_ino)), ("Liens physiques", str(st.st_nlink)),
+                     ("Périphérique", f"{os.major(st.st_dev)}:{os.minor(st.st_dev)}"),
+                     ("Chemin complet", self.path)]
+            fmt = bytes(QImageReader.imageFormat(self.path)).decode() if not self.is_dir else ""
+            if fmt:
+                r = QImageReader(self.path)
+                sz = r.size()
+                rows += [("Format d'image", fmt.upper())]
+                if sz.isValid():
+                    mp = sz.width() * sz.height() / 1e6
+                    rows += [("Dimensions", f"{sz.width()} × {sz.height()} px ({mp:.1f} Mpx)")]
+        for k, v in rows:
+            self._row(self.details_form, k, v)
+        mime = self.mt.name()
+        if self.single and not self.is_dir and (mime.startswith(("video/", "audio/")) or mime in (
+                "application/x-matroska", "application/ogg")) and shutil.which("ffprobe"):
+            self.media_lbl = self._row(self.details_form, "Média", "Analyse en cours…")
+            threading.Thread(target=self._ffprobe, daemon=True).start()
+        return w
+
+    def _ffprobe(self):
+        """Read container and stream information with ffprobe (worker thread)."""
+        try:
+            out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                                  "format=duration,bit_rate,format_long_name:format_tags=title:"
+                                  "stream=codec_type,codec_long_name,codec_name,width,height,channels,"
+                                  "sample_rate,r_frame_rate:stream_tags=language",
+                                  "-of", "json", self.path], capture_output=True, text=True, timeout=15).stdout
+            data = json.loads(out or "{}")
+        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+            data = {}
+        rows = []
+        fmt = data.get("format", {})
+        if fmt.get("format_long_name"):
+            rows.append(("Conteneur", fmt["format_long_name"]))
+        if fmt.get("tags", {}).get("title"):
+            rows.append(("Titre", fmt["tags"]["title"]))
+        if fmt.get("duration"):
+            d = int(float(fmt["duration"]))
+            rows.append(("Durée", f"{d // 3600}:{d % 3600 // 60:02d}:{d % 60:02d}"))
+        if fmt.get("bit_rate"):
+            rows.append(("Débit", f"{int(fmt['bit_rate']) / 1000:,.0f} kbit/s".replace(",", " ")))
+        audio = subs = 0
+        for s in data.get("streams", []):
+            t = s.get("codec_type")
+            lang = s.get("tags", {}).get("language", "")
+            lang = f" [{lang}]" if lang and lang != "und" else ""
+            if t == "video" and s.get("width"):
+                fps = s.get("r_frame_rate", "0/1").split("/")
+                try:
+                    f = float(fps[0]) / float(fps[1])
+                except (ValueError, ZeroDivisionError):
+                    f = 0
+                rows.append(("Vidéo", f"{s.get('codec_name', '?').upper()} — {s['width']} × {s['height']}"
+                             + (f" — {f:.3g} i/s" if f else "")))
+            elif t == "audio":
+                audio += 1
+                rows.append((f"Audio {audio}", f"{s.get('codec_name', '?').upper()} — "
+                             f"{s.get('channels', '?')} canaux — {int(s.get('sample_rate', 0)) // 1000} kHz{lang}"))
+            elif t == "subtitle":
+                subs += 1
+                rows.append((f"Sous-titres {subs}", f"{s.get('codec_name', '?')}{lang}"))
+        self.bridge.details.emit(rows)
+
+    @Slot(list)
+    def _details_ready(self, rows):
+        """Replace the "analysing" placeholder with the media information rows."""
+        if not rows:
+            self.media_lbl.setText("Aucune information disponible")
+            return
+        self.details_form.removeRow(self.details_form.rowCount() - 1)
+        for k, v in rows:
+            self._row(self.details_form, k, v)
+
+    # ----- validation
+    def _apply(self):
+        """Apply permission, group and name changes, report errors, and close."""
+        errors = []
+        # droits
+        new = self._new_mode()
+        if new is not None and self.st and new != stat.S_IMODE(self.st.st_mode):
+            targets = list(self.paths)
+            for p in targets:
+                if os.path.islink(p):
+                    continue
+                try:
+                    os.chmod(p, new)
+                except OSError as e:
+                    errors.append(f"{os.path.basename(p)} : {e}")
+            if self.is_dir and self.recursive_cb.isChecked():
+                for root, ds, fs in os.walk(self.path):
+                    for d in ds:
+                        try:
+                            os.chmod(os.path.join(root, d), new)
+                        except OSError as e:
+                            errors.append(f"{d} : {e}")
+                    for f in fs:
+                        p = os.path.join(root, f)
+                        try:
+                            cur = stat.S_IMODE(os.lstat(p).st_mode)
+                            os.chmod(p, (new & 0o666) | (cur & 0o111 & ((new & 0o444) >> 2)))
+                        except OSError as e:
+                            errors.append(f"{f} : {e}")
+        # groupe
+        if self.st and self.group_cb.isEnabled():
+            try:
+                gid = grp.getgrnam(self.group_cb.currentText()).gr_gid
+                if gid != self.st.st_gid:
+                    for p in self.paths:
+                        os.chown(p, -1, gid, follow_symlinks=False)
+            except (KeyError, OSError) as e:
+                errors.append(f"Groupe : {e}")
+        # renommage
+        if self.single and self.name_edit.isEnabled():
+            new_name = self.name_edit.text().strip()
+            if new_name and new_name != os.path.basename(self.path):
+                if "/" in new_name:
+                    errors.append("Le nom ne peut pas contenir « / ».")
+                else:
+                    target = os.path.join(os.path.dirname(self.path), new_name)
+                    if os.path.lexists(target):
+                        errors.append(f"« {new_name} » existe déjà.")
+                    else:
+                        try:
+                            os.rename(self.path, target)
+                            v = self.win.view()
+                            from PySide6.QtCore import QTimer
+                            QTimer.singleShot(300, lambda: v.select_names([new_name]))
+                        except OSError as e:
+                            errors.append(f"Renommage : {e}")
+        if errors:
+            QMessageBox.warning(self, APP_NAME, "Certaines modifications n'ont pas pu être appliquées :\n\n"
+                                + "\n".join(errors[:15]))
+        self.accept()

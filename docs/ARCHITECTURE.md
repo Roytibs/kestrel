@@ -1,0 +1,153 @@
+# Architecture
+
+Kestrel is a single Python package, `src/kestrel`, built on PySide6 widgets (not QML). Startup
+goes through `kestrel.app.main()`, which `python -m kestrel`, the `kestrel` console script and
+the AppImage entry point all call.
+
+```
+main()  ──► MainWindow
+              ├── Sidebar                      (recents, bookmarks, storage, places)
+              ├── panes_host (QSplitter)
+              │     ├── Pane 0 ── QTabBar (= title bar) + QStackedWidget of FolderView
+              │     └── Pane 1 ── same, shown only in split view
+              ├── Inspector                    (right or bottom)
+              ├── WindowControls               (re-parented to the top-right header)
+              ├── CommandPalette / GoToPicker  (popups)
+              └── DropOverlay                  (tab drag-and-drop targets)
+```
+
+## Modules
+
+### `app.py` — window and views (~4,200 lines)
+
+- **Model layer.**
+  - `FSModel` is a `QFileSystemModel` with three extra columns: Created, Folders and Files.
+  - `FolderProxy` (`QSortFilterProxyModel`) filters only the folder being shown, with fuzzy
+    matching. It sorts naturally, folders first or mixed. It caches `data()` per
+    (row, column, role, id), up to 60k entries, and clears the cache on any model signal.
+  - Folder sizes and counts come from the background `StatsService` (in `look.py`). `…` means
+    pending, `+` means partial.
+- **`FolderView`: one tab.**
+  - Toolbar with back/forward/up and history, the lock and bookmark buttons, the `PathBar` and
+    the menu button. `PathBar` shows breadcrumbs with sub-folder drop-downs and turns into a
+    `QLineEdit` with completion when clicked.
+  - A `QStackedWidget` holds three views that share one selection model (`FastTree` details,
+    list, grid), plus a tree for recursive search results.
+  - One *view level* from 0 to 100 drives everything: 0–2 details, 3–9 details with previews,
+    10–19 list, 20–100 thumbnails whose size grows with the level. It is set with Ctrl+wheel
+    or `ViewLevelPopup`.
+  - Bottom bar: filter field (typing anywhere in the view goes there), recursive toggle, toast,
+    counters, mixed-sort toggle, zoom pill.
+  - Recursive search runs `os.walk` in a thread and sends results in batches through
+    `_SearchBridge`. A token discards stale searches. Limits: 5,000 hits, 400k entries, 10 s.
+- **`Pane`: tab bar plus stack of `FolderView`s.** It exposes a `QTabWidget`-like API.
+  - The tab bar is the window's title bar. Dragging empty space calls `startSystemMove`, and a
+    double-click maximises.
+  - Dragging a tab more than 34 px vertically ends Qt's internal tab move (with a synthetic
+    mouse release) and starts a real `QDrag` with MIME type `application/x-kestrel-tab`.
+  - `user_close_tab()` handles closes the user asks for; closing the last tab closes the
+    window. `close_tab()` is the low-level close.
+- **`MainWindow`.**
+  - Builds the layout and saves the session (tabs, split, panels, bookmarks, recents,
+    geometry) to `QSettings("Kestrel", "Kestrel")` on close.
+  - Every command is a `QAction` in `self.acts`, created in `_build_actions`. The main menu,
+    the command palette and the keyboard shortcuts all use the same actions.
+  - The context menu is an `ActionPopup`: a searchable popup with hover sub-menus. It is not a
+    `QMenu`.
+  - `GoToPicker` searches `FileIndex` (home, `/media`, `/mnt`, `/run/media`), completes typed
+    paths, and shows recents and bookmarks when empty.
+  - File operations run on `QThread`s (`FileOpWorker`, `ArchiveWorker`) with a progress dialog.
+  - Frameless resizing: an application-wide event filter detects the window edges and calls
+    `startSystemResize`.
+- **`Sidebar`.** Sections can be filtered and hidden, and so can individual drives. It polls
+  `/proc/self/mounts` and `/dev/disk/by-uuid` every 1.5 s.
+- **`main()`.**
+  - Handles the flags `--install[-default]`, `--uninstall`, `--version`, `--no-session` and
+    `file://` arguments.
+  - Calls `sys.setswitchinterval(0.0005)` so background threads yield to the UI more often.
+  - Turns on GPU rendering (`QT_WIDGETS_RHI`) if the setting is enabled, and loads Qt's own
+    translations.
+
+### `look.py` — look and feel
+
+- **Palette.** `DARK` and `LIGHT` dicts. The global `T` holds the active palette, and
+  `set_palette()` swaps its contents.
+- **Icons.** All icons are SVG strings in the source:
+  - `LINE`: line pictograms in the theme colour.
+  - `COLOR`: folders, special places, devices.
+  - `_file_svg()`: per-category file icons.
+  
+  They are written to `~/.cache/Kestrel/icons/` (only when their content changes) so the
+  stylesheet can reference them with `url()`. `QIcon`s are memoised. `icon_for()` handles XDG
+  special folders, the trash, symlinks and file types.
+- **Stylesheet.** `stylesheet()` returns one QSS f-string built from `T`.
+- **`ThumbService`.** A pool of 2–4 threads with a 2,000-pixmap LRU cache. It reads and writes
+  the shared freedesktop thumbnail cache (`~/.cache/thumbnails`). Video frames come from
+  `ffmpegthumbnailer`, or `ffmpeg` as a fallback.
+- **`StatsService`.** A worker that computes folder size and item count. It stops after 40k
+  entries or 2 s and marks the result as partial.
+- **`SmoothScroller`.** Critically damped spring animation driven by a precise timer at the
+  screen refresh rate. Touchpad input is followed directly.
+- **Item delegates.** `NameDelegate`, `ListDelegate`, `GridDelegate`, `SidebarDelegate` and
+  `ActionDelegate`. At fractional display scales, `cached_item_paint` renders each row once
+  to a pixmap.
+
+### `core.py` — logic without UI
+
+- Helpers: `human_size`, `natural_key` (natural sort), `fuzzy_score`, `unique_dest`,
+  `open_terminal`.
+- `FileIndex`. Starts `indexer.py` with `QProcess` (falls back to a thread) and caches the
+  result in `$XDG_CACHE_HOME/Kestrel/index.{dirs,files}`. Search is a linear scan with
+  heuristic scoring.
+- `FileOpWorker` / `OpBridge`: copy and move in a worker thread.
+- `BatchRenameDialog`: template-based renaming in two passes, with rollback on error.
+- Self-install, used when running from an AppImage:
+  - `install()` copies the AppImage to `~/.local/opt/kestrel/` and symlinks it as
+    `~/.local/bin/kestrel`.
+  - It writes `kestrel.desktop` and the icons, then refreshes the desktop and icon caches.
+    `--install-default` also makes Kestrel the default file manager (`xdg-mime`).
+  - `uninstall()` removes these files.
+
+### Other modules
+
+- **`indexer.py`.** Standalone process, run at `nice 10`. Walks the tree depth-first and
+  avoids symlink loops with `realpath`. Writes its output atomically through `.part` files
+  and reports progress on stderr.
+- **`inspector.py`.** The inspector panel:
+  - metadata;
+  - image viewer (zoom, fit, 1:1, fullscreen);
+  - text preview (first 300 KB, binary files detected);
+  - folder listing (up to 800 entries);
+  - video thumbnail drawn as a film strip.
+  
+  Updates are debounced by 70 ms.
+- **`properties.py`.** Properties dialog with General, Permissions, Checksums and Details tabs,
+  each slow job in a thread.
+  - `DesktopApp` and `all_apps()` parse `.desktop` files (XDG, Flatpak, Snap) and expand `Exec`
+    field codes.
+  - MIME associations read and write `mimeapps.list` directly rather than calling `xdg-mime`.
+    `AppChooser` is the "Open with" dialog.
+  - `clean_env()` removes AppImage environment variables before starting other programs.
+- **`devices.py`.** Parses `lsblk -J -b` and filters out loop, zram and system partitions.
+  - Mount and unmount: `udisksctl`, then `gio mount`, then `umount`.
+  - Eject: `udisksctl power-off`.
+  - Format: UDisks2 `Block.Format` through `gdbus`.
+  - `CommandChain` runs these commands with `QProcess` and turns errors into short French
+    messages.
+- **`archive.py`.** zip and tar in pure Python; 7z, rar and others through external tools.
+  Archives are extracted into a hidden temporary folder, then moved into place: a single
+  top-level item is moved as is, otherwise everything goes into a folder named after the
+  archive.
+- **`tags.py`.** Reads and writes the `user.xdg.tags` extended attribute.
+
+## Data on disk
+
+| What | Where |
+|---|---|
+| Settings and session | `~/.config/Kestrel/Kestrel.conf` (QSettings) |
+| "Go to" index | `~/.cache/Kestrel/index.dirs`, `index.files` |
+| Generated SVG icons | `~/.cache/Kestrel/icons/` |
+| Thumbnails | `~/.cache/thumbnails/` (shared freedesktop cache) |
+| Tags | extended attributes on the files themselves |
+| Default applications | `~/.config/mimeapps.list` |
+| Self-install | `~/.local/opt/kestrel/`, `~/.local/bin/kestrel`, `~/.local/share/applications/kestrel.desktop`, `~/.local/share/icons/hicolor/…` |

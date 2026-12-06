@@ -1,0 +1,107 @@
+# Design decisions
+
+The main choices made so far and why they were made. Choices that come from
+the 1.5.16–1.5.18 work are marked with their version; the others were reconstructed from
+the code and its comments.
+
+## Platform and stack
+
+- **Python + PySide6 widgets.**
+  - The project can be modified quickly, and Qt widgets provide native file models
+    (`QFileSystemModel`), item views, system move and resize for a frameless window, and
+    access to the freedesktop standards.
+  - The pip dependency is `PySide6-Essentials`, the smallest PySide6 package. QtSvg, used for
+    the icons, is part of it.
+- **Linux only.** Devices (UDisks2, lsblk), trash, thumbnails, tags (xattr) and MIME
+  associations all follow freedesktop conventions. No portability layer was written.
+- **French user interface, English code documentation.**
+  - Strings are hard-coded in French; there is no i18n layer yet.
+  - Docstrings and repository documentation are in English (from 1.5.18).
+  - Older `#` comments in the code are still in French.
+
+## Window and navigation
+
+- **Frameless window with tabs in the title bar** (as in File Pilot and browsers).
+  - The tab bar is the title bar: dragging empty space moves the window, a double-click
+    maximises.
+  - `WindowControls` are re-parented into whichever header is in the top-right corner, which
+    depends on split orientation and the inspector position.
+  - A setting ("Utiliser la barre de titre du système") switches back to native decorations.
+- **Two fixed panes.** The second pane always exists and is shown or hidden. This keeps the
+  layout code simple and preserves its tabs between toggles.
+- **Tab drag-and-drop.** Dragging a tab vertically detaches it and shows drop zones: split
+  right, split bottom, or move to the other pane. Horizontal drags still reorder tabs.
+- **Closing the last tab closes the window** (1.5.17).
+  - Requested behaviour, as in browsers. It applies to middle click, the close button,
+    Ctrl+W and the menu, so that every way of closing behaves the same.
+  - Locked tabs are protected.
+  - In split view, closing the last tab of the right pane closes the split; the left pane's
+    last tab is not closable (unchanged).
+- **Clicking a tab activates its pane** (1.5.17). Before, activation relied on
+  `currentChanged`, which doesn't fire when clicking the tab that is already current. The
+  click handler now activates the pane and moves keyboard focus into its view.
+- **All commands are `QAction`s.** The menu, the command palette, shortcuts and context menus
+  share one registry, so every feature can be found in the palette.
+
+## Performance
+
+- **"Go to" index in a separate process** (`indexer.py`, `nice 10`). The walk has no effect
+  on the UI or the GIL. Its output is plain text files, so a search is a fast linear scan.
+- **Background services.** Thumbnails, folder statistics and recursive search run in threads
+  and send results back with signals. Only the affected rows are repainted, debounced at
+  50 ms.
+- **`sys.setswitchinterval(0.0005)`** so worker threads hand the GIL back to the UI more often.
+- **Row pixmap cache at fractional scaling.** At 125/150 % Qt repaints the whole viewport while
+  scrolling, so each row is rendered once and blitted afterwards.
+- **Custom smooth scrolling.** A spring model with frame-accurate timers, tuned with the
+  built-in cadence diagnostic (Ctrl+Shift+F12).
+
+## Look
+
+- **Icons are SVG in the source**, not taken from the system icon theme. The look is the
+  same on every desktop and follows the palette. They are written to disk because Qt
+  stylesheets can only reference files.
+- **A single QSS stylesheet** built from the palette dict. Light and dark themes are two
+  dicts.
+- **Title-bar buttons** (1.5.16): `#winBtn` and `#winClose` get `padding: 0; margin: 0`,
+  because the global `QToolButton { padding: 4px }` rule otherwise adds to the fixed
+  46×38 size.
+- **Tab close glyph** (1.5.16): a dedicated `tab-close` SVG (2 px stroke) shown in a 20×20
+  box, because the generic `close` icon shrunk into 16 px was tiny and blurry.
+- **Application icon** (1.5.18): a yellow folder with a blue band and a white bolt.
+  - Redrawn taller so it no longer looks squashed.
+  - `kestrel.svg` is the source; the PNGs are rendered from it with `tools/render_icon.py`.
+  - `tools/make_icon.py` (the first, purple design) is obsolete.
+
+## Integration
+
+- **Follow freedesktop standards rather than inventing storage.**
+  - Thumbnails go in the shared `~/.cache/thumbnails`.
+  - Tags in `user.xdg.tags`, compatible with KDE.
+  - Default applications in `mimeapps.list`.
+  - Trash through `QFile.moveToTrash`.
+- **MIME associations are resolved in Python** rather than by calling `xdg-mime`, which is
+  slow and inconsistent between desktops.
+- **AppImage self-install.**
+  - On first launch from an AppImage, Kestrel offers to copy itself into `~/.local` and
+    register a desktop entry.
+  - `clean_env()` removes AppImage variables (`PYTHONHOME`, `LD_LIBRARY_PATH`, …) before
+    starting other programs, so they don't inherit the bundled Python and Qt.
+- **Devices through UDisks2** (`udisksctl`, `gdbus`), so no root rights are needed.
+  - Formatting requires an explicit confirmation checkbox.
+  - Tabs open on a volume are moved to the home folder before it is unmounted.
+- **Archive extraction is protected against path traversal** (`_safe()`, tar
+  `filter="data"`, unsafe zip symlinks dropped). Archives go through a temporary folder so a
+  failed extraction leaves nothing behind.
+
+## Build and release
+
+- **AppImage built by repacking** (from 1.5.16).
+  - The original AppImage (bundled Python 3.12 + PySide6) was produced in the claude.ai web
+    environment, and that pipeline isn't available locally.
+  - Releases only change the pure-Python package and the icons, so
+    `tools/repack_appimage.sh` reuses the previous AppImage's runtime, interpreter and Qt
+    libraries.
+  - See [BUILDING.md](BUILDING.md).
+- **Version number** in two places: `APP_VERSION` in `src/kestrel/core.py` (shown in the app)
+  and `version` in `pyproject.toml`. Bump both, one patch version per release.

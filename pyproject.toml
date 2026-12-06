@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kestrel-files"
+version = "1.5.18"
+description = "Explorateur de fichiers rapide pour Linux"
+requires-python = ">=3.9"
+dependencies = ["PySide6-Essentials>=6.5"]
+
+[project.gui-scripts]
+kestrel = "kestrel:main"
+
+[tool.setuptools.package-data]
+kestrel = ["*.png", "*.svg"]

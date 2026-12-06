@@ -1,0 +1,398 @@
+"""Kestrel — inspector: zoomable image viewer, text, folder contents and metadata."""
+from __future__ import annotations
+
+import datetime as _dt
+import os
+import stat
+
+from PySide6.QtCore import QEvent, QFileInfo, QMimeDatabase, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QImageReader, QPainter, QPixmap
+from PySide6.QtWidgets import (QBoxLayout, QDialog, QFrame, QGraphicsPixmapItem,
+                               QGraphicsScene, QGraphicsView, QGridLayout,
+                               QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
+                               QPlainTextEdit, QStackedWidget, QToolButton,
+                               QVBoxLayout, QWidget)
+
+from .core import human_size, natural_key
+from .look import T, VIDEO_EXTS, draw_preview, ext_of, icon_for, services, smooth, ui_icon
+
+
+def _tool(icon, tip, slot, checkable=False):
+    """Create a header tool button with icon, tooltip and click handler."""
+    b = QToolButton()
+    b.setIcon(ui_icon(icon))
+    b.setIconSize(QSize(17, 17))
+    b.setToolTip(tip)
+    b.setCheckable(checkable)
+    b.clicked.connect(slot)
+    return b
+
+
+class ImageViewer(QGraphicsView):
+    """Image with mouse-wheel zoom, automatic fit and 1:1."""
+    zoomChanged = Signal(float)
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("viewer")
+        self.scene_ = QGraphicsScene(self)
+        self.setScene(self.scene_)
+        self.item = QGraphicsPixmapItem()
+        self.item.setTransformationMode(Qt.SmoothTransformation)
+        self.scene_.addItem(self.item)
+        self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        self.setDragMode(QGraphicsView.ScrollHandDrag)
+        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.setBackgroundBrush(QColor(T["base"]))
+        self.fit_mode = True
+
+    def set_pixmap(self, pm: QPixmap):
+        """Display pm and fit it to the view."""
+        self.item.setPixmap(pm)
+        self.scene_.setSceneRect(QRectF(pm.rect()))
+        self.fit_mode = True
+        QTimer.singleShot(0, self.fit)
+
+    def fit(self):
+        """Shrink the image to fit the view (never enlarge)."""
+        self.fit_mode = True
+        if self.item.pixmap().isNull():
+            return
+        self.resetTransform()
+        r = self.scene_.sceneRect()
+        vw, vh = self.viewport().width() - 4, self.viewport().height() - 4
+        if r.width() > vw or r.height() > vh:
+            self.fitInView(r, Qt.KeepAspectRatio)
+        self.zoomChanged.emit(self.transform().m11())
+
+    def actual(self):
+        """Show the image at actual size (1:1)."""
+        self.fit_mode = False
+        self.resetTransform()
+        self.zoomChanged.emit(1.0)
+
+    def wheelEvent(self, ev):
+        """Zoom in or out around the cursor."""
+        f = 1.15 if ev.angleDelta().y() > 0 else 1 / 1.15
+        z = self.transform().m11() * f
+        if 0.02 < z < 40:
+            self.fit_mode = False
+            self.scale(f, f)
+            self.zoomChanged.emit(z)
+
+    def mouseDoubleClickEvent(self, ev):
+        """Toggle between fit and actual size."""
+        self.actual() if self.fit_mode else self.fit()
+
+    def resizeEvent(self, ev):
+        """Refit the image on resize when in fit mode."""
+        super().resizeEvent(ev)
+        if self.fit_mode:
+            self.fit()
+
+
+class FullscreenViewer(QDialog):
+    """Frameless fullscreen image viewer, closed with Escape, Space or Return."""
+    def __init__(self, parent, path: str):
+        super().__init__(parent, Qt.Window | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        v = ImageViewer()
+        v.setStyleSheet("QGraphicsView { background: #000; border: none; }")
+        v.setBackgroundBrush(QColor("#000"))
+        r = QImageReader(path)
+        r.setAutoTransform(True)
+        v.set_pixmap(QPixmap.fromImage(r.read()))
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(v)
+        self.showFullScreen()
+
+    def keyPressEvent(self, ev):
+        """Close on Escape, Space or Return."""
+        if ev.key() in (Qt.Key_Escape, Qt.Key_Space, Qt.Key_Return):
+            self.close()
+
+
+class Inspector(QFrame):
+    """Side (or bottom) panel showing metadata and a preview of the selected item:
+    image, text, folder listing, video thumbnail or icon."""
+    positionToggled = Signal()
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setObjectName("preview")
+        self.setMinimumWidth(240)
+        self.setMinimumHeight(160)
+        self.mime = QMimeDatabase()
+        self._path = None
+        self._image_path = None
+
+        # --- en-tête
+        self.header = QWidget()
+        self.header.setObjectName("previewHeader")
+        self.header.setFixedHeight(38)
+        hl = QHBoxLayout(self.header)
+        hl.setContentsMargins(10, 0, 0, 0)
+        hl.setSpacing(2)
+        cap = QLabel("Inspecteur")
+        cap.setObjectName("counter")
+        self.b_pos = _tool("panel-bottom", "Placer l'inspecteur en bas", lambda: self.positionToggled.emit())
+        self.b_fit = _tool("fit", "Ajuster à la fenêtre", lambda: self.viewer.fit())
+        self.b_one = _tool("one", "Taille réelle (1:1)", lambda: self.viewer.actual())
+        self.b_full = _tool("fullscreen", "Plein écran", self._fullscreen)
+        self.zoom_lbl = QLabel()
+        self.zoom_lbl.setObjectName("counter")
+        hl.addWidget(cap)
+        hl.addStretch(1)
+        hl.addWidget(self.b_pos)
+        self.right_slot = QHBoxLayout()
+        self.right_slot.setSpacing(0)
+        hl.addLayout(self.right_slot)
+        self.header.installEventFilter(self)
+
+        # --- visionneuses
+        self.viewer = ImageViewer()
+        self.viewer.zoomChanged.connect(lambda z: self.zoom_lbl.setText(f"{z * 100:.0f} %"))
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
+        f = QFont("monospace")
+        f.setStyleHint(QFont.Monospace)
+        f.setPointSize(9)
+        self.text.setFont(f)
+        self.listing = QListWidget()
+        self.listing.setIconSize(QSize(18, 18))
+        smooth(self.listing)
+        smooth(self.text)
+        self.big = QLabel()
+        self.big.setAlignment(Qt.AlignCenter)
+        self.stack = QStackedWidget()
+        for w in (self.viewer, self.text, self.listing, self.big):
+            self.stack.addWidget(w)
+
+        # --- infos
+        self.info = QWidget()
+        self.grid = QGridLayout(self.info)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setHorizontalSpacing(12)
+        self.grid.setVerticalSpacing(4)
+        self.title = QLabel()
+        self.title.setObjectName("previewTitle")
+        self.title.setWordWrap(True)
+        self.title.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.rows: list[tuple[QLabel, QLabel]] = []
+        info_box = QVBoxLayout()
+        info_box.setSpacing(8)
+        info_box.addWidget(self.title)
+        info_box.addWidget(self.info)
+        info_box.addStretch(1)
+        self.info_wrap = QWidget()
+        self.info_wrap.setLayout(info_box)
+
+        # barre d'outils de l'image (au-dessus du visionneur)
+        self.img_bar = QWidget()
+        il = QHBoxLayout(self.img_bar)
+        il.setContentsMargins(0, 0, 0, 0)
+        il.setSpacing(2)
+        for b in (self.b_fit, self.b_one, self.b_full):
+            il.addWidget(b)
+        il.addWidget(self.zoom_lbl)
+        il.addStretch(1)
+        self.view_box = QWidget()
+        vb = QVBoxLayout(self.view_box)
+        vb.setContentsMargins(0, 0, 0, 0)
+        vb.setSpacing(4)
+        vb.addWidget(self.img_bar)
+        vb.addWidget(self.stack, 1)
+        self.body = QBoxLayout(QBoxLayout.TopToBottom)
+        self.body.setContentsMargins(12, 10, 12, 12)
+        self.body.setSpacing(10)
+        self.body.addWidget(self.info_wrap)
+        self.body.addWidget(self.view_box, 1)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.header)
+        lay.addLayout(self.body, 1)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(70)
+        self._timer.timeout.connect(self._render)
+        self._waiting = None
+        services()["thumbs"].ready.connect(self._thumb_ready)
+
+    def _thumb_ready(self, path):
+        """Re-render when the awaited video thumbnail becomes available."""
+        if path == self._waiting and path == self._path:
+            self._waiting = None
+            self._timer.start()
+
+    # ----- disposition
+    def set_bottom(self, bottom: bool):
+        """Lay the panel out for the bottom (True) or right (False) position."""
+        self.setProperty("bottom", bottom)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        if bottom:
+            self.body.setDirection(QBoxLayout.RightToLeft)
+            self.info_wrap.setFixedWidth(320)
+            self.info_wrap.setMaximumHeight(16777215)
+            self.b_pos.setIcon(ui_icon("panel-right"))
+            self.b_pos.setToolTip("Placer l'inspecteur à droite")
+        else:
+            self.body.setDirection(QBoxLayout.TopToBottom)
+            self.info_wrap.setMinimumWidth(0)
+            self.info_wrap.setMaximumWidth(16777215)
+            self.b_pos.setIcon(ui_icon("panel-bottom"))
+            self.b_pos.setToolTip("Placer l'inspecteur en bas")
+
+    def eventFilter(self, obj, ev):
+        """Let the header drag the window and toggle maximize on double-click."""
+        if obj is self.header and self.property("bottom") is not True:
+            if ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
+                self.win.start_move()
+                return True
+            if ev.type() == QEvent.MouseButtonDblClick:
+                self.win.controls.toggle_max()
+                return True
+        return super().eventFilter(obj, ev)
+
+    def _fullscreen(self):
+        """Open the current image in the fullscreen viewer."""
+        if self._image_path:
+            FullscreenViewer(self.win, self._image_path)
+
+    # ----- contenu
+    def show_path(self, path):
+        """Schedule display of path (debounced)."""
+        self._path = path
+        self._timer.start()
+
+    def _set_rows(self, rows):
+        """Fill the metadata grid with (key, value) rows."""
+        while self.grid.count():
+            it = self.grid.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        for r, (k, v) in enumerate(rows):
+            kl = QLabel(k)
+            kl.setObjectName("infoKey")
+            vl = QLabel(v)
+            vl.setObjectName("infoVal")
+            vl.setWordWrap(True)
+            vl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self.grid.addWidget(kl, r, 0, Qt.AlignTop)
+            self.grid.addWidget(vl, r, 1)
+        self.grid.setColumnStretch(1, 1)
+
+    def _image_tools(self, on: bool):
+        """Show or hide the image toolbar."""
+        self.img_bar.setVisible(on)
+
+    def _render(self):
+        """Build the metadata rows and pick the preview for the current path."""
+        path = self._path
+        self._image_path = None
+        if not path or not os.path.lexists(path):
+            self.title.setText("Aucune sélection")
+            self._set_rows([])
+            self.big.clear()
+            self.stack.setCurrentWidget(self.big)
+            self._image_tools(False)
+            return
+        fi = QFileInfo(path)
+        self.title.setText(fi.fileName() or path)
+        try:
+            st = os.lstat(path)
+        except OSError as e:
+            self._set_rows([("Erreur", str(e))])
+            return
+        mt = self.mime.mimeTypeForFile(path)
+        bt = fi.birthTime()
+        rows = [("Chemin", os.path.dirname(path) or "/"),
+                ("Type", "Dossier" if fi.isDir() else (mt.comment() or mt.name()))]
+        if not fi.isDir():
+            rows.append(("Taille", f"{human_size(st.st_size)}  ({st.st_size:,} octets)".replace(",", " ")))
+        if bt.isValid():
+            rows.append(("Créé le", bt.toString("dd/MM/yyyy HH:mm")))
+        rows.append(("Modifié le", f"{_dt.datetime.fromtimestamp(st.st_mtime):%d/%m/%Y %H:%M}"))
+        rows.append(("Droits", stat.filemode(st.st_mode)))
+        if fi.isSymLink():
+            rows.append(("Lien vers", fi.symLinkTarget()))
+        if fi.isDir():
+            try:
+                entries = sorted(os.scandir(path), key=lambda e: (not e.is_dir(), natural_key(e.name)))
+            except OSError as e:
+                entries = []
+                rows.append(("Erreur", str(e)))
+            nd = sum(1 for e in entries if e.is_dir())
+            rows.insert(2, ("Contenu", f"{nd} dossier(s), {len(entries) - nd} fichier(s)"))
+            self._set_rows(rows)
+            self.listing.clear()
+            for e in entries[:800]:
+                try:
+                    is_dir = e.is_dir()
+                except OSError:
+                    is_dir = False
+                self.listing.addItem(QListWidgetItem(icon_for(e.path, is_dir), e.name))
+            self.stack.setCurrentWidget(self.listing)
+            self._image_tools(False)
+            return
+        fmt = bytes(QImageReader.imageFormat(path)).decode()
+        if fmt:
+            r = QImageReader(path)
+            r.setAutoTransform(True)
+            sz = r.size()
+            if sz.isValid():
+                rows.insert(3, ("Dimensions", f"{sz.width()} × {sz.height()} px"))
+                if sz.width() > 4096 or sz.height() > 4096:
+                    r.setScaledSize(sz.scaled(4096, 4096, Qt.KeepAspectRatio))
+            img = r.read()
+            self._set_rows(rows)
+            if not img.isNull():
+                self._image_path = path
+                self.viewer.set_pixmap(QPixmap.fromImage(img))
+                self.stack.setCurrentWidget(self.viewer)
+                self._image_tools(True)
+                return
+        self._set_rows(rows)
+        self._image_tools(False)
+        if stat.S_ISREG(st.st_mode):
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read(300_000)
+            except OSError:
+                data = b""
+            if data and b"\x00" not in data[:8192]:
+                txt = data.decode("utf-8", errors="replace")
+                if txt.count("�") < max(8, len(txt) // 50):
+                    self.text.setPlainText(txt)
+                    self.stack.setCurrentWidget(self.text)
+                    return
+        if ext_of(path) in VIDEO_EXTS and services()["thumbs"].can_preview(path):
+            pm = services()["thumbs"].get(path)
+            if pm is None:
+                self._waiting = path
+                self.big.setText("Création de l'aperçu…")
+                self.stack.setCurrentWidget(self.big)
+                return
+            if not pm.isNull():
+                pass  # QPainter, QPixmap importés en tête
+                avail = max(160, min(self.stack.width() - 16, 720))
+                ratio = pm.height() / max(1, pm.width())
+                # largeur totale = image + 2 bandes de pellicule (≈ 11 % de la hauteur chacune)
+                w = int(avail / (1 + 0.22 * ratio))
+                h = max(60, int(w * ratio))
+                canvas = QPixmap(w + 2 * max(5, int(h * 0.11)), h)
+                canvas.fill(Qt.transparent)
+                p = QPainter(canvas)
+                p.setRenderHint(QPainter.SmoothPixmapTransform)
+                draw_preview(p, canvas.rect(), pm, True, T["border"])
+                p.end()
+                self.big.setPixmap(canvas)
+                self.stack.setCurrentWidget(self.big)
+                return
+        self.big.setPixmap(icon_for(path, False).pixmap(112, 112))
+        self.stack.setCurrentWidget(self.big)

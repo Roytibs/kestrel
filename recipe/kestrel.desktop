@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Kestrel
+GenericName=Explorateur de fichiers
+Comment=Explorateur de fichiers rapide avec onglets, vue scindée et Aller à instantané
+Exec=kestrel %U
+Icon=kestrel
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;Core;
+MimeType=inode/directory;
+Keywords=fichiers;explorateur;dossier;file;manager;
+StartupWMClass=kestrel

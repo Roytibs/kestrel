@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.egg-info/
+*.AppImage
+squashfs-root/
+.venv/
+# written by tests/test_app.py on each run
+docs/screenshots/screenshot.png
+docs/screenshots/screenshot_goto.png

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>kestrel</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Kestrel</name>
+  <summary>Explorateur de fichiers rapide pour Linux</summary>
+  <description>
+    <p>Kestrel est un explorateur de fichiers inspiré de l'ergonomie de File Pilot : onglets, vue scindée,
+    recherche « Aller à » instantanée, palette de commandes, renommage par lot et panneau d'aperçu.</p>
+  </description>
+  <launchable type="desktop-id">kestrel.desktop</launchable>
+  <provides><binary>kestrel</binary></provides>
+  <releases><release version="1.5.18" date="2026-12-06"/></releases>
+  <content_rating type="oars-1.1"/>
+</component>

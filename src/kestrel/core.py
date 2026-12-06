@@ -1,0 +1,590 @@
+"""Kestrel — UI-independent logic: utilities, index, file operations, installation."""
+from __future__ import annotations
+
+import datetime as _dt
+import functools
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import threading
+import time
+
+from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
+                               QDialogButtonBox, QFormLayout, QHBoxLayout,
+                               QHeaderView, QLabel, QLineEdit, QMessageBox,
+                               QSpinBox, QTableWidget, QTableWidgetItem,
+                               QVBoxLayout)
+
+APP_NAME = "Kestrel"
+APP_VERSION = "1.5.18"
+HOME = os.path.expanduser("~")
+
+# --------------------------------------------------------------------------
+# Utilitaires
+# --------------------------------------------------------------------------
+def human_size(n: int) -> str:
+    """Format a byte count as a human-readable size with French units (o, Ko, Mo…)."""
+    for unit in ("o", "Ko", "Mo", "Go", "To"):
+        if n < 1024 or unit == "To":
+            return f"{n:.0f} {unit}" if unit == "o" else f"{n:.1f} {unit}"
+        n /= 1024
+    return str(n)
+
+
+def pretty_path(p: str) -> str:
+    """Return path with the home directory abbreviated to ``~``."""
+    return "~" + p[len(HOME):] if p == HOME or p.startswith(HOME + os.sep) else p
+
+
+def unique_dest(dst_dir: str, name: str) -> str:
+    """Return a free path in dst_dir ("name (2).ext", …)."""
+    target = os.path.join(dst_dir, name)
+    if not os.path.lexists(target):
+        return target
+    stem, ext = os.path.splitext(name)
+    if name.startswith(".") and stem == name:
+        ext = ""
+    i = 2
+    while True:
+        target = os.path.join(dst_dir, f"{stem} ({i}){ext}")
+        if not os.path.lexists(target):
+            return target
+        i += 1
+
+
+_NUM = re.compile(r"(\d+)")
+
+
+@functools.lru_cache(maxsize=200_000)
+def natural_key(name: str):
+    """Natural sort key: "photo2" before "photo10", case-insensitive."""
+    return tuple((0, int(t), t) if t.isdigit() else (1, 0, t.casefold())
+                 for t in _NUM.split(name) if t)
+
+
+def fuzzy_score(query: str, text: str) -> int:
+    """Approximate (subsequence) match score. -1 = no match."""
+    if not query:
+        return 0
+    t = text.lower()
+    q = query.lower()
+    pos = t.find(q)
+    if pos >= 0:
+        return 1000 - pos * 2 - len(t) + (300 if pos == 0 else 0)
+    score, ti, prev = 0, 0, -2
+    for ch in q:
+        ti = t.find(ch, ti)
+        if ti < 0:
+            return -1
+        score += 10 if ti == prev + 1 else 1
+        if ti == 0 or t[ti - 1] in " _-./":
+            score += 8
+        prev = ti
+        ti += 1
+    return score - len(t) // 4
+
+
+def open_terminal(path: str) -> bool:
+    """Open the first available terminal emulator in path; return True on success."""
+    candidates = [
+        ["x-terminal-emulator"], ["gnome-terminal", "--working-directory=" + path],
+        ["konsole", "--workdir", path], ["xfce4-terminal", "--working-directory=" + path],
+        ["kgx", "--working-directory=" + path], ["tilix", "-w", path],
+        ["alacritty", "--working-directory", path], ["kitty", "-d", path],
+        ["wezterm", "start", "--cwd", path], ["foot", "-D", path], ["xterm"],
+    ]
+    for cmd in candidates:
+        if shutil.which(cmd[0]):
+            try:
+                subprocess.Popen(cmd, cwd=path, start_new_session=True)
+                return True
+            except OSError:
+                continue
+    return False
+
+
+# --------------------------------------------------------------------------
+# Index pour « Aller à »
+# --------------------------------------------------------------------------
+SKIP_DIRS = {".cache", "node_modules", ".git", ".hg", ".svn", "__pycache__",
+             ".venv", "venv", ".tox", ".mypy_cache", ".npm", ".cargo",
+             ".rustup", ".local/share/Trash", "proc", "sys", "dev", "run",
+             "snap", ".steam", ".var", ".gradle", ".m2"}
+
+
+class FileIndex(QObject):
+    """In-memory index of every path under the given roots, used by "Go to".
+
+    Built by the external indexer.py process (thread fallback); emits progress and finished."""
+    progress = Signal(int)
+    finished = Signal(int)
+
+    def __init__(self, roots: list[str], limit: int = 3_000_000):
+        super().__init__()
+        self.roots = roots
+        self.limit = limit
+        self.paths: list[str] = []
+        self.lower: list[str] = []
+        self.isdir: list[bool] = []
+        self.ready = False
+        self.running = False
+        self._lock = threading.Lock()
+
+    def start(self):
+        """Index in a separate process (no contention with the UI);
+        fall back to a thread if the process cannot be started."""
+        if self.running:
+            return
+        self.running = True
+        from PySide6.QtCore import QProcess
+        cache = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache"), APP_NAME)
+        os.makedirs(cache, exist_ok=True)
+        self._out = os.path.join(cache, "index")
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "indexer.py")
+        self.proc = QProcess(self)
+        self.proc.setProcessChannelMode(QProcess.SeparateChannels)
+        self.proc.readyReadStandardError.connect(self._proc_progress)
+        self.proc.finished.connect(self._proc_finished)
+        self.proc.errorOccurred.connect(self._proc_error)
+        self.proc.start(sys.executable, ["-I", script, self._out, str(self.limit)] + list(self.roots))
+
+    def _proc_progress(self):
+        """Forward the latest entry count reported on the indexer's stderr."""
+        data = bytes(self.proc.readAllStandardError()).decode(errors="replace").split()
+        nums = [int(x) for x in data if x.isdigit()]
+        if nums:
+            self.progress.emit(nums[-1])
+
+    def _proc_error(self, err):
+        """Fall back to in-process indexing if the indexer could not start."""
+        from PySide6.QtCore import QProcess
+        if err == QProcess.FailedToStart:
+            threading.Thread(target=self._run, daemon=True).start()
+
+    def _proc_finished(self, code, status):
+        """Load the indexer output, or fall back to a thread if it failed."""
+        if code != 0 or not os.path.exists(self._out + ".files"):
+            threading.Thread(target=self._run, daemon=True).start()
+            return
+        threading.Thread(target=self._load, daemon=True).start()
+
+    def _load(self):
+        """Read the .dirs/.files lists written by the indexer into memory."""
+        def read(path):
+            try:
+                with open(path, encoding="utf-8", errors="surrogateescape") as fh:
+                    return fh.read()
+            except OSError:
+                return ""
+        dt, ft = read(self._out + ".dirs"), read(self._out + ".files")
+        dirs = dt.split("\n") if dt else []
+        files = ft.split("\n") if ft else []
+        lower = (dt.lower().split("\n") if dt else []) + (ft.lower().split("\n") if ft else [])
+        paths = dirs + files
+        isdir = [True] * len(dirs) + [False] * len(files)
+        with self._lock:
+            self.paths, self.lower, self.isdir = paths, lower, isdir
+            self.ready = True
+        self.running = False
+        self.finished.emit(len(paths))
+
+    def _run(self):
+        """Walk the roots in a background thread (fallback when the subprocess fails)."""
+        paths, lower, isdir = [], [], []
+        stack = list(self.roots)
+        seen = set()
+        last = time.monotonic()
+        n_dirs = 0
+        while stack and len(paths) < self.limit:
+            d = stack.pop()
+            n_dirs += 1
+            if n_dirs % 8 == 0:
+                time.sleep(0.0005)   # cède le GIL : l'interface reste fluide pendant l'indexation
+            try:
+                real = os.path.realpath(d)
+                if real in seen:
+                    continue
+                seen.add(real)
+                with os.scandir(d) as it:
+                    for e in it:
+                        name = e.name
+                        try:
+                            is_dir = e.is_dir(follow_symlinks=False)
+                        except OSError:
+                            is_dir = False
+                        p = e.path
+                        paths.append(p)
+                        lower.append(p.lower())
+                        isdir.append(is_dir)
+                        if is_dir and name not in SKIP_DIRS:
+                            stack.append(p)
+            except (PermissionError, FileNotFoundError, NotADirectoryError, OSError):
+                continue
+            now = time.monotonic()
+            if now - last > 0.25:
+                last = now
+                self.progress.emit(len(paths))
+        with self._lock:
+            self.paths, self.lower, self.isdir = paths, lower, isdir
+            self.ready = True
+        self.running = False
+        self.finished.emit(len(paths))
+
+    def search(self, query: str, max_results: int = 200):
+        """Return up to max_results (path, is_dir) pairs matching every query token, best first."""
+        tokens = query.lower().split()
+        if not tokens:
+            return []
+        with self._lock:
+            paths, lower, isdir = self.paths, self.lower, self.isdir
+        hits = []
+        first = tokens[0]
+        rest = tokens[1:]
+        for i, lp in enumerate(lower):
+            if first in lp and all(t in lp for t in rest):
+                hits.append(i)
+                if len(hits) > 20000:
+                    break
+        scored = []
+        for i in hits:
+            lp = lower[i]
+            base = lp.rsplit("/", 1)[-1]
+            s = 0
+            for t in tokens:
+                bp = base.find(t)
+                if bp >= 0:
+                    s += 400 + (200 if bp == 0 else 0)
+            if base == tokens[-1]:
+                s += 500
+            if isdir[i]:
+                s += 120
+            s -= lp.count("/") * 15 + len(lp) // 3
+            scored.append((s, i))
+        scored.sort(key=lambda t: (-t[0], natural_key(lower[t[1]])))
+        return [(paths[i], isdir[i]) for _, i in scored[:max_results]]
+
+
+# --------------------------------------------------------------------------
+# Opérations sur fichiers en arrière-plan
+# --------------------------------------------------------------------------
+class FileOpWorker(QObject):
+    """Copy or move a list of paths into a folder; meant to run in a worker thread."""
+    progress = Signal(int, int, str)
+    done = Signal(list)
+
+    def __init__(self, op: str, sources: list[str], dst_dir: str):
+        super().__init__()
+        self.op, self.sources, self.dst_dir = op, sources, dst_dir
+        self.cancelled = False
+
+    def run(self):
+        """Perform the operation, emitting progress, then done with the error list."""
+        errors = []
+        total = len(self.sources)
+        for i, src in enumerate(self.sources):
+            if self.cancelled:
+                break
+            self.progress.emit(i, total, os.path.basename(src))
+            try:
+                src_n = os.path.normpath(src)
+                if self.op != "copy" and os.path.dirname(src_n) == os.path.normpath(self.dst_dir):
+                    continue  # déplacer au même endroit : rien à faire
+                if os.path.isdir(src_n) and (os.path.normpath(self.dst_dir) + os.sep).startswith(src_n + os.sep):
+                    raise OSError("impossible de copier un dossier dans lui-même")
+                dst = unique_dest(self.dst_dir, os.path.basename(src_n))
+                if self.op == "copy":
+                    if os.path.isdir(src_n) and not os.path.islink(src_n):
+                        shutil.copytree(src_n, dst, symlinks=True)
+                    else:
+                        shutil.copy2(src_n, dst, follow_symlinks=False)
+                else:
+                    shutil.move(src_n, dst)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"{os.path.basename(src)} : {exc}")
+        self.progress.emit(total, total, "")
+        self.done.emit(errors)
+
+
+class OpBridge(QObject):
+    """Receive the worker thread's signals in the UI thread."""
+
+    def __init__(self, dlg, on_done, parent=None):
+        super().__init__(parent)
+        self.dlg, self.on_done = dlg, on_done
+
+    @Slot(int, int, str)
+    def progress(self, i, n, name):
+        """Update the progress dialog."""
+        self.dlg.setValue(i)
+        self.dlg.setLabelText(name)
+
+    @Slot(list)
+    def done(self, errors):
+        """Hand the error list to the completion callback."""
+        self.on_done(errors)
+
+
+# --------------------------------------------------------------------------
+# Renommage par lot
+# --------------------------------------------------------------------------
+class BatchRenameDialog(QDialog):
+    """Batch rename dialog: find/replace (optionally regex), name template, numbering and case,
+    with a live preview that flags conflicts."""
+    def __init__(self, parent, paths: list[str]):
+        super().__init__(parent)
+        self.setWindowTitle("Renommage par lot")
+        self.resize(820, 560)
+        self.paths = sorted(paths, key=lambda p: natural_key(os.path.basename(p)))
+        self.find = QLineEdit()
+        self.replace = QLineEdit()
+        self.regex = QCheckBox("Expression régulière")
+        self.case = QCheckBox("Respecter la casse")
+        self.template = QLineEdit("{nom}")
+        self.template.setToolTip("Jetons : {nom} {ext} {n} {n:3} (numéro sur 3 chiffres) {date} {dossier}")
+        self.start = QSpinBox(); self.start.setRange(0, 999999); self.start.setValue(1)
+        self.step = QSpinBox(); self.step.setRange(1, 1000); self.step.setValue(1)
+        self.casing = QComboBox(); self.casing.addItems(["Inchangée", "minuscules", "MAJUSCULES", "Majuscule Initiale"])
+        self.with_ext = QCheckBox("Appliquer aussi à l'extension")
+        form = QFormLayout()
+        row = QHBoxLayout(); row.addWidget(self.find); row.addWidget(QLabel("→")); row.addWidget(self.replace)
+        form.addRow("Rechercher / remplacer :", row)
+        row2 = QHBoxLayout(); row2.addWidget(self.regex); row2.addWidget(self.case); row2.addWidget(self.with_ext); row2.addStretch()
+        form.addRow("", row2)
+        form.addRow("Modèle de nom :", self.template)
+        row3 = QHBoxLayout(); row3.addWidget(QLabel("Départ")); row3.addWidget(self.start); row3.addWidget(QLabel("Pas")); row3.addWidget(self.step); row3.addStretch()
+        form.addRow("Numérotation {n} :", row3)
+        form.addRow("Casse :", self.casing)
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels(["Nom actuel", "Nouveau nom"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.status = QLabel()
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Renommer")
+        self.ok = bb.button(QDialogButtonBox.Ok)
+        bb.accepted.connect(self.apply)
+        bb.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        lay.addWidget(self.table, 1)
+        lay.addWidget(self.status)
+        lay.addWidget(bb)
+        for w in (self.find, self.replace, self.template):
+            w.textChanged.connect(self.refresh)
+        for w in (self.regex, self.case, self.with_ext):
+            w.toggled.connect(self.refresh)
+        for w in (self.start, self.step):
+            w.valueChanged.connect(self.refresh)
+        self.casing.currentIndexChanged.connect(self.refresh)
+        self.refresh()
+
+    def compute(self) -> list[str]:
+        """Return the new name of every path according to the current settings."""
+        out = []
+        tok = re.compile(r"\{(nom|ext|n|date|dossier)(?::(\d+))?\}")
+        for i, p in enumerate(self.paths):
+            name = os.path.basename(p)
+            is_dir = os.path.isdir(p)
+            stem, ext = (name, "") if (is_dir or self.with_ext.isChecked()) else os.path.splitext(name)
+            if name.startswith(".") and stem == "":
+                stem, ext = name, ""
+            f = self.find.text()
+            if f:
+                flags = 0 if self.case.isChecked() else re.IGNORECASE
+                pat = f if self.regex.isChecked() else re.escape(f)
+                repl = self.replace.text() if self.regex.isChecked() else self.replace.text().replace("\\", "\\\\")
+                try:
+                    stem = re.sub(pat, repl, stem, flags=flags)
+                except re.error:
+                    pass
+            n = self.start.value() + i * self.step.value()
+            try:
+                mtime = os.path.getmtime(p)
+            except OSError:
+                mtime = 0
+            def sub(m):
+                key, width = m.group(1), m.group(2)
+                if key == "nom":
+                    return stem
+                if key == "ext":
+                    return ext.lstrip(".")
+                if key == "n":
+                    return str(n).zfill(int(width)) if width else str(n)
+                if key == "date":
+                    return _dt.datetime.fromtimestamp(mtime).strftime("%Y-%m-%d")
+                if key == "dossier":
+                    return os.path.basename(os.path.dirname(p))
+                return m.group(0)
+            new = tok.sub(sub, self.template.text() or "{nom}")
+            c = self.casing.currentIndex()
+            if c == 1: new = new.lower()
+            elif c == 2: new = new.upper()
+            elif c == 3: new = new.title()
+            out.append(new + ext)
+        return out
+
+    def refresh(self):
+        """Recompute the preview table, highlight changes and conflicts, update the OK button."""
+        new = self.compute()
+        self.table.setRowCount(len(self.paths))
+        targets = {}
+        problems = 0
+        for i, (p, n) in enumerate(zip(self.paths, new)):
+            targets.setdefault(os.path.join(os.path.dirname(p), n), []).append(i)
+        src_set = set(self.paths)
+        changed = 0
+        for i, (p, n) in enumerate(zip(self.paths, new)):
+            old = os.path.basename(p)
+            a = QTableWidgetItem(old)
+            b = QTableWidgetItem(n)
+            tgt = os.path.join(os.path.dirname(p), n)
+            bad = (not n or "/" in n or n in (".", "..") or len(targets[tgt]) > 1
+                   or (tgt != p and os.path.lexists(tgt) and tgt not in src_set))
+            if bad:
+                problems += 1
+                b.setForeground(QColor("#ff6b6b"))
+            elif n != old:
+                changed += 1
+                b.setForeground(QColor("#7bd88f"))
+            self.table.setItem(i, 0, a)
+            self.table.setItem(i, 1, b)
+        self.status.setText(f"{changed} modification(s), {problems} conflit(s)")
+        self.ok.setEnabled(problems == 0 and changed > 0)
+        self._new = new
+
+    def apply(self):
+        """Rename in two passes through temporary names (handles swaps); roll back on error."""
+        pairs = [(p, os.path.join(os.path.dirname(p), n)) for p, n in zip(self.paths, self._new)
+                 if os.path.basename(p) != n]
+        temps = []
+        try:
+            for src, dst in pairs:  # passe 1 : noms temporaires (gère les permutations)
+                tmp = src + f".kestrel-tmp-{os.getpid()}"
+                os.rename(src, tmp)
+                temps.append((tmp, dst, src))
+            for tmp, dst, _ in temps:
+                os.rename(tmp, dst)
+        except OSError as e:
+            for tmp, _, src in temps:
+                if os.path.exists(tmp):
+                    try: os.rename(tmp, src)
+                    except OSError: pass
+            QMessageBox.critical(self, APP_NAME, f"Renommage interrompu :\n{e}")
+            return
+        self.renamed = [d for _, d in pairs]
+        self.accept()
+
+
+# --------------------------------------------------------------------------
+# Installation (intégration au bureau)
+# --------------------------------------------------------------------------
+DATA = os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".local/share")
+INSTALL_DIR = os.path.join(HOME, ".local/opt/kestrel")
+INSTALLED_BIN = os.path.join(INSTALL_DIR, "Kestrel.AppImage")
+DESKTOP_FILE = os.path.join(DATA, "applications/kestrel.desktop")
+ICON_FILE = os.path.join(DATA, "icons/hicolor/256x256/apps/kestrel.png")
+LINK_BIN = os.path.join(HOME, ".local/bin/kestrel")
+
+
+def is_installed() -> bool:
+    """Return True if the desktop launcher is installed."""
+    return os.path.exists(DESKTOP_FILE)
+
+
+def install(set_default: bool = False) -> str:
+    """Copy the AppImage to ~/.local/opt, create the launcher, the icon and the "kestrel" command."""
+    appimage = os.environ.get("APPIMAGE")
+    if appimage and os.path.isfile(appimage):
+        os.makedirs(INSTALL_DIR, exist_ok=True)
+        if os.path.realpath(appimage) != os.path.realpath(INSTALLED_BIN):
+            tmp = INSTALLED_BIN + ".part"
+            shutil.copy2(appimage, tmp)
+            os.chmod(tmp, 0o755)
+            os.replace(tmp, INSTALLED_BIN)
+        exec_cmd = f'"{INSTALLED_BIN}"'
+        os.makedirs(os.path.dirname(LINK_BIN), exist_ok=True)
+        if os.path.islink(LINK_BIN) or not os.path.exists(LINK_BIN):
+            if os.path.islink(LINK_BIN):
+                os.remove(LINK_BIN)
+            os.symlink(INSTALLED_BIN, LINK_BIN)
+    else:
+        exec_cmd = f'"{sys.executable}" -m kestrel'
+    os.makedirs(os.path.dirname(ICON_FILE), exist_ok=True)
+    src_icon = os.path.join(os.path.dirname(__file__), "kestrel.png")
+    if os.path.exists(src_icon):
+        shutil.copy2(src_icon, ICON_FILE)
+    src_svg = os.path.join(os.path.dirname(__file__), "kestrel.svg")
+    if os.path.exists(src_svg):
+        svg_dst = os.path.join(DATA, "icons/hicolor/scalable/apps/kestrel.svg")
+        os.makedirs(os.path.dirname(svg_dst), exist_ok=True)
+        shutil.copy2(src_svg, svg_dst)
+    os.makedirs(os.path.dirname(DESKTOP_FILE), exist_ok=True)
+    with open(DESKTOP_FILE, "w") as fh:
+        fh.write(f"""[Desktop Entry]
+Type=Application
+Name=Kestrel
+GenericName=Explorateur de fichiers
+Comment=Explorateur de fichiers rapide : onglets, vue scindée, Aller à instantané
+Exec={exec_cmd} %U
+Icon=kestrel
+Terminal=false
+Categories=System;FileTools;FileManager;Utility;
+MimeType=inode/directory;
+StartupWMClass=kestrel
+Actions=NewWindow;
+
+[Desktop Action NewWindow]
+Name=Nouvelle fenêtre
+Exec={exec_cmd}
+""")
+    for cmd in (["update-desktop-database", os.path.dirname(DESKTOP_FILE)],
+                ["gtk-update-icon-cache", "-q", "-t", os.path.join(DATA, "icons/hicolor")]):
+        if shutil.which(cmd[0]):
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if set_default and shutil.which("xdg-mime"):
+        subprocess.run(["xdg-mime", "default", "kestrel.desktop", "inode/directory"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return INSTALLED_BIN if appimage else DESKTOP_FILE
+
+
+def uninstall():
+    """Remove the launcher, icons, installed AppImage and command symlink."""
+    for f in (DESKTOP_FILE, ICON_FILE, INSTALLED_BIN, os.path.join(DATA, "icons/hicolor/scalable/apps/kestrel.svg")):
+        if os.path.exists(f):
+            os.remove(f)
+    if os.path.islink(LINK_BIN):
+        os.remove(LINK_BIN)
+    if os.path.isdir(INSTALL_DIR) and not os.listdir(INSTALL_DIR):
+        os.rmdir(INSTALL_DIR)
+
+
+class InstallDialog(QDialog):
+    """Dialog offering to install Kestrel for the current user, optionally as the default file manager."""
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Installer Kestrel")
+        lbl = QLabel("<h3>Installer Kestrel sur cet ordinateur ?</h3>"
+                     "<p>Kestrel sera copié dans <code>~/.local/opt/kestrel</code>, ajouté au menu des "
+                     "applications et disponible avec la commande <code>kestrel</code>.<br>"
+                     "Aucun droit administrateur n'est nécessaire.</p>")
+        lbl.setWordWrap(True)
+        self.default = QCheckBox("Utiliser Kestrel comme explorateur de fichiers par défaut")
+        self.ask = QCheckBox("Ne plus me demander")
+        bb = QDialogButtonBox()
+        bb.addButton("Installer", QDialogButtonBox.AcceptRole)
+        bb.addButton("Plus tard", QDialogButtonBox.RejectRole)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addWidget(lbl)
+        lay.addWidget(self.default)
+        lay.addWidget(self.ask)
+        lay.addWidget(bb)
+        self.setMinimumWidth(480)
+
