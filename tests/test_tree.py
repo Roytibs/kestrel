@@ -92,6 +92,22 @@ check("Ctrl+molette vers le haut : 0, 10, 20, 30, 35 … 100", seq == [0, 10, 20
 for _ in range(17):
     v.step_level(-1)
 check("Ctrl+molette vers le bas revient à 0", v.level == 0)
+# taper une lettre de plus sans changer les fichiers affichés redessine quand même (lettres en bleu)
+from PySide6.QtCore import QObject, QEvent
+class _PaintSpy(QObject):
+    n = 0
+    def eventFilter(self, o, e):
+        if e.type() == QEvent.Paint:
+            _PaintSpy.n += 1
+        return False
+v.navigate(os.path.join(D, "Factures")); v.set_level(0); wait(400)
+v.filter.setText("f"); wait(300)          # f1.pdf, f2.pdf (renommé en facture-1.pdf plus haut)
+_spy = _PaintSpy(); v.tree.viewport().installEventFilter(_spy); _PaintSpy.n = 0
+v.filter.setText("f."); wait(300)
+shown = v.proxy.rowCount()
+v.filter.setText("f"); wait(300)
+check("filtre : vue redessinée quand seules les lettres en bleu changent", _PaintSpy.n > 0 and v.proxy.rowCount() >= shown)
+v.tree.viewport().removeEventFilter(_spy); v.filter.setText(""); wait(200)
 # lettres du filtre à surligner
 from kestrel.core import fuzzy_positions
 check("surlignage : sous-chaîne", fuzzy_positions("fac", "Factures") == [0, 1, 2])

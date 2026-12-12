@@ -5,6 +5,12 @@ AppImages; their individual changes were not recorded. This history starts when 
 brought into a local repository.
 
 ## Unreleased
+- Tree view: the "Nom" column title moves right with the names (by the arrow column), so it
+  stays aligned with them.
+- Short vertical bars between column headers (details view and search results), and a
+  separator between the bookmark button and the path, as in File Pilot.
+- The letters in blue now follow the filter as you type, also when the files shown stay the
+  same (the views were not repainted then).
 - Rounded window corners (10 px) in frameless mode: the window is translucent and a
   mouse-transparent overlay, masked to the four corners, clears outside the rounded outline
   and draws the border arcs. Square again when maximized or full screen.

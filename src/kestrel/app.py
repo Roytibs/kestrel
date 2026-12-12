@@ -93,6 +93,30 @@ def vsep() -> QFrame:
     return f
 
 
+class SepHeader(QHeaderView):
+    """Column header with a short vertical bar between sections (as in File Pilot)."""
+
+    def __init__(self, parent=None):
+        super().__init__(Qt.Horizontal, parent)
+        # what QTreeView sets on the header it creates itself
+        self.setStretchLastSection(True)
+        self.setSectionsMovable(True)
+        self.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+
+    def paintSection(self, painter, rect, logical):
+        """Paint the section as usual, then its separator on the right (not after the last)."""
+        super().paintSection(painter, rect, logical)
+        if self.visualIndex(logical) >= self.count() - 1 - self.hiddenSectionCount() \
+                or rect.width() < 2:
+            return
+        painter.save()
+        painter.setPen(QPen(QColor(T["border"]), 1))
+        h = rect.height()
+        x = rect.right()
+        painter.drawLine(x, rect.top() + h // 4, x, rect.bottom() - h // 4)
+        painter.restore()
+
+
 # --------------------------------------------------------------------------
 # Modèle filtré / trié (dossiers d'abord, tri naturel) + icônes et tailles
 # --------------------------------------------------------------------------
@@ -755,12 +779,15 @@ class FolderView(QWidget):
         tl.addSpacing(6)
         tl.addWidget(self.b_lock)
         tl.addWidget(self.b_book)
+        tl.addSpacing(6)
+        tl.addWidget(vsep())
         tl.addSpacing(4)
         tl.addWidget(self.pathbar, 1)
         tl.addWidget(self.b_more)
 
         # --- vue détails
         self.tree = FastTree(self)
+        self.tree.setHeader(SepHeader(self.tree))
         self.tree.setModel(self.proxy)
         for sig in (self.proxy.layoutChanged, self.proxy.modelReset, self.proxy.rowsInserted, self.proxy.rowsRemoved,
                     self.proxy.dataChanged):
@@ -838,6 +865,7 @@ class FolderView(QWidget):
 
         # --- résultats du filtre récursif
         self.results = QTreeWidget(self)
+        self.results.setHeader(SepHeader(self.results))
         self.results.setObjectName("results")
         self.results.setHeaderLabels(["Nom", "Dossier", "Taille", "Modifié le"])
         self.results.setRootIsDecorated(False)
@@ -1028,6 +1056,12 @@ class FolderView(QWidget):
             if not tree:
                 self.model.collapse_all()
             self.name_delegate.tree = tree
+            # the "Nom" title follows the names, shifted right by the tree's arrow column
+            hdr = self.tree.header()
+            hdr.setProperty("tree", tree)
+            hdr.style().unpolish(hdr)
+            hdr.style().polish(hdr)
+            hdr.viewport().update()
             self.tree.clear_row_cache()
             self.tree.viewport().update()
         if not self._results_on:
@@ -1394,11 +1428,16 @@ class FolderView(QWidget):
         if self.b_rec.isChecked() and text.strip():
             self.proxy.set_pattern("")
             self._search_timer.start()
+            self.results.viewport().update()   # results shown meanwhile: re-highlight the letters
             return
         self._search_token += 1
         self._show_results(False)
         self.proxy.set_pattern(text)
-        self.tree.clear_row_cache()   # row images carry the highlighted letters
+        # The letters in blue depend on the text: repaint even when the same rows stay shown
+        # (typing "f" then "fa" keeps the same files, and nothing else would repaint them).
+        self.tree.clear_row_cache()
+        for view in self.folder_views:
+            view.viewport().update()
         self.proxy.sort(self.tree.header().sortIndicatorSection(), self.tree.header().sortIndicatorOrder())
         first = self.proxy.index(0, 0, self.view().rootIndex())
         if first.isValid():

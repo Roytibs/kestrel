@@ -1531,6 +1531,7 @@ def stylesheet() -> str:
     QHeaderView {{ background: {t['base']}; }}
     QHeaderView::section {{ background: {t['base']}; color: {t['dim']}; border: none; padding: 6px 8px; height: 22px; }}
     QHeaderView::section:first {{ padding-left: 60px; }}
+    QHeaderView[tree="true"]::section:first {{ padding-left: 82px; }}
     QHeaderView::section:hover {{ color: {t['text']}; }}
 
     QToolButton {{ border: none; border-radius: 5px; padding: 4px; background: transparent; }}
