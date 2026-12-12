@@ -15,7 +15,9 @@ entries), sorts it once with precomputed keys, and publishes everything in one g
   ``drop_handler(op, paths, dst)``, which runs the copy or move in the background.
 
 The model is flat: its rows are the entries of the current folder and the views use the
-invalid index as their root. It keeps the parts of the QFileSystemModel API that Kestrel uses
+invalid index as their root. For the tree view a folder can be expanded (``expand``): its
+entries are listed and inserted as rows right below it, one level deeper (``Entry.depth``),
+and the folder is watched too. The list and thumbnail views simply never expand anything. It keeps the parts of the QFileSystemModel API that Kestrel uses
 (``setRootPath``, ``index(path)``, ``filePath``, ``fileName``, ``isDir``, ``size``,
 ``lastModified``, ``fileInfo``, ``type``, ``setFilter``, ``directoryLoaded``).
 """
@@ -49,15 +51,21 @@ _F_ROOT = Qt.ItemFlags(Qt.ItemIsDropEnabled) if hasattr(Qt, "ItemFlags") else Qt
 
 class Entry:
     """One directory entry, with the stat data the views and the sort need."""
-    __slots__ = ("name", "path", "is_dir", "is_link", "size", "mtime_ms", "uid", "_type", "_birth", "_nat")
+    __slots__ = ("name", "path", "is_dir", "is_link", "size", "mtime_ms", "uid", "_type", "_birth", "_nat",
+                 "parent", "depth", "expanded", "children")
 
-    def __init__(self, name, path, is_dir, is_link, size, mtime_ms, uid):
-        """Store the listing data; type, birth time and sort key are computed on demand."""
+    def __init__(self, name, path, is_dir, is_link, size, mtime_ms, uid, parent=None):
+        """Store the listing data; type, birth time and sort key are computed on demand.
+        parent is the expanded folder Entry this one was listed from (None at the top level)."""
         self.name, self.path = name, path
         self.is_dir, self.is_link = is_dir, is_link
         self.size, self.mtime_ms = size, mtime_ms
         self.uid = uid
         self._type = self._birth = self._nat = None
+        self.parent = parent
+        self.depth = parent.depth + 1 if parent is not None else 0
+        self.expanded = False
+        self.children: dict[str, Entry] = {}
 
     def signature(self):
         """Return the data that, when it changes, means the row must be refreshed."""
@@ -120,7 +128,8 @@ class DirModel(QAbstractTableModel):
         self._root = ""
         self._all: dict[str, Entry] = {}     # every entry of the folder, hidden ones included
         self._rows: list[Entry] = []          # visible entries, in display order
-        self._row_of: dict[str, int] = {}     # name -> row
+        self._row_of: dict[str, int] = {}     # path -> row
+        self._expanded: dict[str, Entry] = {} # path -> expanded folder (tree view)
         self._show_hidden = False
         self._gen = 0
         self._uid = 0
@@ -135,6 +144,11 @@ class DirModel(QAbstractTableModel):
         self._rescan_timer.timeout.connect(self._rescan)
         self._scanning = False
         self._batch.connect(self._on_batch, Qt.QueuedConnection)
+        self._child_pending: set[str] = set()
+        self._child_timer = QTimer(self)
+        self._child_timer.setSingleShot(True)
+        self._child_timer.setInterval(RESCAN_DELAY)
+        self._child_timer.timeout.connect(self._refresh_children)
 
     # ------------------------------------------------------------------ loading
     def rootPath(self) -> str:
@@ -153,6 +167,10 @@ class DirModel(QAbstractTableModel):
         self._scanning = False
         if self._root:
             self._watcher.removePath(self._root)
+        if self._expanded:
+            self._watcher.removePaths(list(self._expanded))
+            self._expanded = {}
+        self._child_pending.clear()
         self.beginResetModel()
         self._root = path
         self._all = {}
@@ -264,7 +282,7 @@ class DirModel(QAbstractTableModel):
             return
         if not self._rows:
             self.beginResetModel()
-            self._rows = self._sorted(new)
+            self._rows = self._flatten()
             self._reindex()
             self.endResetModel()
             return
@@ -280,6 +298,9 @@ class DirModel(QAbstractTableModel):
         """Folder change notification: re-scan shortly (several changes are merged)."""
         if path == self._root:
             self._rescan_timer.start()
+        elif path in self._expanded:
+            self._child_pending.add(path)
+            self._child_timer.start()
 
     def _rescan(self):
         """Re-read the current folder in a worker thread."""
@@ -319,20 +340,14 @@ class DirModel(QAbstractTableModel):
         # removed entries (and entries that changed between file and folder: re-added below)
         gone = [n for n, e in self._all.items() if n not in fresh or fresh[n][1] != e.is_dir]
         for n in gone:
-            e = self._all.pop(n)
-            row = self._row_of.get(n)
-            if row is not None:
-                self.beginRemoveRows(QModelIndex(), row, row)
-                del self._rows[row]
-                self._reindex()
-                self.endRemoveRows()
+            self._remove_rows(self._all.pop(n))
         changed = False
         for n, e in self._all.items():
             t = fresh[n]
             if t[1:] != e.signature():
                 e.is_dir, e.is_link, e.size, e.mtime_ms = t[1:]
                 e._type = e._birth = None
-                row = self._row_of.get(n)
+                row = self._row_of.get(e.path)
                 if row is not None:
                     self.dataChanged.emit(self.index(row, 0), self.index(row, COLUMNS - 1))
                     changed = True
@@ -340,6 +355,155 @@ class DirModel(QAbstractTableModel):
         if added:
             self._add_entries(added)
         elif changed:
+            self._resort()
+
+    # ------------------------------------------------------------------ tree (expanded folders)
+    def _list(self, path: str):
+        """List a folder now: [(name, is_dir, is_link, size, mtime_ms)], or None if unreadable."""
+        raw = []
+        try:
+            with os.scandir(path) as it:
+                for de in it:
+                    s = _stat_entry(de)
+                    if s is not None:
+                        raw.append((de.name, *s))
+        except OSError:
+            return None
+        return raw
+
+    def _span_end(self, row: int) -> int:
+        """Last row of the subtree starting at row (the row itself if nothing is expanded below)."""
+        rows, depth, end = self._rows, self._rows[row].depth, row
+        while end + 1 < len(rows) and rows[end + 1].depth > depth:
+            end += 1
+        return end
+
+    def _unwatch(self, e: Entry):
+        """Forget the expansions of e and of everything below it."""
+        if e.expanded:
+            e.expanded = False
+            if self._expanded.pop(e.path, None) is not None:
+                self._watcher.removePath(e.path)
+            for c in e.children.values():
+                self._unwatch(c)
+            e.children = {}
+
+    def _remove_rows(self, e: Entry):
+        """Remove e's row and the rows of its expanded subtree, and drop its expansions."""
+        row = self._row_of.get(e.path)
+        if row is not None and self._rows[row] is e:
+            end = self._span_end(row)
+            self.beginRemoveRows(QModelIndex(), row, end)
+            del self._rows[row:end + 1]
+            self._reindex()
+            self.endRemoveRows()
+        self._unwatch(e)
+
+    def is_expanded(self, index) -> bool:
+        """True if the index is an expanded folder."""
+        e = self.entry(index)
+        return e is not None and e.expanded
+
+    def expand(self, index) -> bool:
+        """List a folder of the tree and show its entries below it. False if not possible."""
+        e = self.entry(index)
+        if e is None or not e.is_dir or e.expanded:
+            return False
+        raw = self._list(e.path)
+        if raw is None:
+            return False
+        for t in raw:
+            self._uid += 1
+            c = Entry(t[0], os.path.join(e.path, t[0]), *t[1:], self._uid, parent=e)
+            e.children[c.name] = c
+        e.expanded = True
+        self._expanded[e.path] = e
+        self._watcher.addPath(e.path)
+        row = self._row_of[e.path]
+        kids = self._sorted([c for c in e.children.values() if self._visible(c)])
+        if kids:
+            self.beginInsertRows(QModelIndex(), row + 1, row + len(kids))
+            self._rows[row + 1:row + 1] = kids
+            self._reindex()
+            self.endInsertRows()
+        self.dataChanged.emit(self.index(row, 0), self.index(row, 0))
+        return True
+
+    def collapse(self, index) -> bool:
+        """Hide the entries shown below an expanded folder."""
+        e = self.entry(index)
+        if e is None or not e.expanded:
+            return False
+        row = index.row()
+        end = self._span_end(row)
+        if end > row:
+            self.beginRemoveRows(QModelIndex(), row + 1, end)
+            del self._rows[row + 1:end + 1]
+            self._reindex()
+            self.endRemoveRows()
+        self._unwatch(e)
+        self.dataChanged.emit(self.index(row, 0), self.index(row, 0))
+        return True
+
+    def collapse_all(self):
+        """Collapse every folder (when leaving the tree view)."""
+        if not self._expanded:
+            return
+        self.layoutAboutToBeChanged.emit()
+        keep = [e for e in self._rows if e.depth == 0]
+        pos = {e.uid: i for i, e in enumerate(keep)}
+        frm = self.persistentIndexList()
+        to = [self.createIndex(pos[self._rows[i.row()].uid], i.column(), self._rows[i.row()].uid)
+              if 0 <= i.row() < len(self._rows) and self._rows[i.row()].uid in pos else QModelIndex()
+              for i in frm]
+        for e in keep:
+            self._unwatch(e)
+        self._rows = keep
+        self._reindex()
+        self.changePersistentIndexList(frm, to)
+        self.layoutChanged.emit()
+
+    def _refresh_children(self):
+        """Apply changes in watched expanded folders (they are small: listed on the GUI thread)."""
+        pending, self._child_pending = self._child_pending, set()
+        for path in pending:
+            e = self._expanded.get(path)
+            raw = self._list(path) if e is not None else None
+            if raw is not None:
+                self._sync_children(e, raw)
+
+    def _sync_children(self, e: Entry, raw):
+        """Update an expanded folder's rows from a fresh listing."""
+        fresh = {t[0]: t for t in raw}
+        for n in [n for n, c in e.children.items() if n not in fresh or fresh[n][1] != c.is_dir]:
+            self._remove_rows(e.children.pop(n))
+        changed = False
+        for n, c in e.children.items():
+            t = fresh[n]
+            if t[1:] != c.signature():
+                c.is_dir, c.is_link, c.size, c.mtime_ms = t[1:]
+                c._type = c._birth = None
+                row = self._row_of.get(c.path)
+                if row is not None:
+                    self.dataChanged.emit(self.index(row, 0), self.index(row, COLUMNS - 1))
+                    changed = True
+        new = []
+        for n, t in fresh.items():
+            if n not in e.children:
+                self._uid += 1
+                c = Entry(n, os.path.join(e.path, n), *t[1:], self._uid, parent=e)
+                e.children[n] = c
+                if self._visible(c):
+                    new.append(c)
+        row = self._row_of.get(e.path)
+        if new and row is not None:
+            end = self._span_end(row)
+            self.beginInsertRows(QModelIndex(), end + 1, end + len(new))
+            self._rows[end + 1:end + 1] = new
+            self._reindex()
+            self.endInsertRows()
+            changed = True
+        if changed:
             self._resort()
 
     # ------------------------------------------------------------------ sorting
@@ -401,12 +565,26 @@ class DirModel(QAbstractTableModel):
         asc = self._sort_spec[1]
         return sorted(entries, key=self._key_func(), reverse=not asc)
 
+    def _flatten(self):
+        """Return the visible entries in display order: each level sorted, the entries of an
+        expanded folder right after it."""
+        key, rev = self._key_func(), not self._sort_spec[1]
+        out = []
+
+        def add(entries):
+            for e in sorted(entries, key=key, reverse=rev):
+                out.append(e)
+                if e.expanded:
+                    add([c for c in e.children.values() if self._visible(c)])
+        add([e for e in self._all.values() if self._visible(e)])
+        return out
+
     def _resort(self):
         """Re-sort the rows, moving persistent indexes (selection, current item) with them."""
         if len(self._rows) < 2:
             return
         old = self._rows
-        new = self._sorted(old)
+        new = self._flatten() if self._expanded else self._sorted(old)
         if all(a is b for a, b in zip(old, new)):
             return
         self.layoutAboutToBeChanged.emit()
@@ -422,8 +600,8 @@ class DirModel(QAbstractTableModel):
         self.layoutChanged.emit()
 
     def _reindex(self):
-        """Rebuild the name -> row map."""
-        self._row_of = {e.name: i for i, e in enumerate(self._rows)}
+        """Rebuild the path -> row map."""
+        self._row_of = {e.path: i for i, e in enumerate(self._rows)}
 
     # ------------------------------------------------------------------ hidden files
     def setFilter(self, filters):
@@ -435,7 +613,7 @@ class DirModel(QAbstractTableModel):
         if not self._root:
             return
         self.beginResetModel()
-        self._rows = self._sorted([e for e in self._all.values() if self._visible(e)])
+        self._rows = self._flatten()
         self._reindex()
         self.endResetModel()
 
@@ -449,8 +627,8 @@ class DirModel(QAbstractTableModel):
         return 0 if parent.isValid() else COLUMNS
 
     def index(self, *args):
-        """index(row, column, parent=QModelIndex()) as usual, or index(path) for an entry of
-        the current folder (the invalid root index for the folder itself)."""
+        """index(row, column, parent=QModelIndex()) as usual, or index(path) for a shown entry
+        (of the current folder or of an expanded folder; the invalid root index otherwise)."""
         a0 = args[0]
         if type(a0) is int:  # the common case: index(row, column[, parent])
             column = args[1]
@@ -461,10 +639,9 @@ class DirModel(QAbstractTableModel):
         if isinstance(a0, str):
             path = a0
             column = args[1] if len(args) > 1 else 0
-            if self._root and os.path.dirname(path.rstrip("/") or "/") == self._root:
-                row = self._row_of.get(os.path.basename(path.rstrip("/")))
-                if row is not None:
-                    return self.createIndex(row, column, self._rows[row].uid)
+            row = self._row_of.get(path.rstrip("/") or "/") if self._root else None
+            if row is not None:
+                return self.createIndex(row, column, self._rows[row].uid)
             return QModelIndex()
         row, column = args[0], args[1]
         parent = args[2] if len(args) > 2 else QModelIndex()
@@ -519,7 +696,7 @@ class DirModel(QAbstractTableModel):
         if "/" in new or new in (".", ".."):
             self.renameFailed.emit(f"Nom invalide : « {new} »")
             return False
-        dst = os.path.join(self._root, new)
+        dst = os.path.join(os.path.dirname(e.path), new)
         if os.path.lexists(dst):
             self.renameFailed.emit(f"« {new} » existe déjà")
             return False
@@ -528,11 +705,14 @@ class DirModel(QAbstractTableModel):
         except OSError as err:
             self.renameFailed.emit(f"Impossible de renommer : {err.strerror or err}")
             return False
-        del self._all[e.name]
+        row = index.row()
+        if e.expanded:  # its rows below carry the old path: fold it first
+            self.collapse(self.index(row, 0))
+        siblings = e.parent.children if e.parent is not None else self._all
+        del siblings[e.name]
         e.name, e.path = new, dst
         e._type = e._nat = None
-        self._all[new] = e
-        row = index.row()
+        siblings[new] = e
         if not self._visible(e):
             self.beginRemoveRows(QModelIndex(), row, row)
             del self._rows[row]

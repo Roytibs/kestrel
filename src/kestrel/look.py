@@ -8,7 +8,7 @@ from collections import OrderedDict
 
 from PySide6.QtCore import (QObject, QRect, QRectF, QRunnable, QSize,
                             QStandardPaths, Qt, QThreadPool, QTimer, Signal, Slot)
-from PySide6.QtGui import (QColor, QFontMetrics, QIcon, QImage, QImageReader,
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QImage, QImageReader,
                            QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
@@ -1029,26 +1029,103 @@ def _rounded(p: QPainter, r, radius, fill=None, pen=None):
         p.strokePath(path, pen)
 
 
-class NameDelegate(QStyledItemDelegate):
-    """Delegate for the "Name" column of the details view: checkbox + icon (or preview) + name."""
-    CB, ICON_X, TEXT_X = 10, 34, 60
+def draw_name(p: QPainter, rect: QRect, name: str, fm, align, color: QColor, query: str = "",
+              selected: bool = False):
+    """Draw name elided in the middle, with the characters matching the filter query in the
+    accent colour (underlined in the selection colour on a selected row)."""
+    shown = fm.elidedText(name, Qt.ElideMiddle, rect.width())
+    from .core import fuzzy_positions
+    pos = fuzzy_positions(query, name) if query else []
+    if not pos:
+        p.setPen(color)
+        p.drawText(rect, align | Qt.AlignVCenter, shown)
+        return
+    if shown != name:   # map positions through the middle ellipsis
+        k = shown.find("\u2026")
+        hit = set()
+        if k >= 0:
+            tail = len(shown) - k - 1
+            for i in pos:
+                if i < k:
+                    hit.add(i)
+                elif i >= len(name) - tail:
+                    hit.add(k + 1 + i - (len(name) - tail))
+    else:
+        hit = set(pos)
+    width = fm.horizontalAdvance(shown)
+    x = float(rect.x()) if not align & Qt.AlignHCenter else rect.x() + (rect.width() - width) / 2
+    hl = QColor(T["seltext"] if selected else T["acc"])
+    base_font = p.font()
+    runs, cur, on = [], "", None
+    for i, ch in enumerate(shown):
+        h = i in hit
+        if on is None or h == on:
+            cur += ch
+        else:
+            runs.append((cur, on))
+            cur = ch
+        on = h
+    runs.append((cur, on))
+    for text, h in runs:
+        adv = fm.horizontalAdvance(text)
+        if h:
+            f = QFont(base_font)
+            f.setUnderline(selected)
+            p.setFont(f)
+            p.setPen(hl)
+        else:
+            p.setFont(base_font)
+            p.setPen(color)
+        p.drawText(QRectF(x, rect.y(), adv + 1, rect.height()), Qt.AlignLeft | Qt.AlignVCenter, text)
+        x += adv
+    p.setFont(base_font)
 
-    def __init__(self, view, path_of):
+
+class NameDelegate(QStyledItemDelegate):
+    """Delegate for the "Name" column of the details view: checkbox + icon + name.
+
+    In tree mode (``tree`` True) each row is indented by its depth and folders get an
+    expand arrow in front; ``node_of(index)`` returns the row's model Entry (depth, is_dir,
+    expanded)."""
+    CB, ICON_X, TEXT_X = 10, 34, 60
+    ARROW_W, STEP = 22, 18   # tree mode: width of the arrow column, indentation per level
+
+    def __init__(self, view, path_of, node_of=None):
         super().__init__(view)
         self.view = view
         self.path_of = path_of
-        self.row_h = 30      # > 30 : vue détails avec aperçus
+        self.node_of = node_of
+        self.row_h = 30
+        self.tree = False
+        self.query = lambda: ""   # current filter text, set by the view (matching letters in blue)
 
     def sizeHint(self, option, index):
-        """Return the row size for the current row height."""
+        """Return the row size."""
         return QSize(200, self.row_h)
 
     def text_x(self):
-        """Return the x offset of the name text, which depends on the row height."""
-        return self.TEXT_X if self.row_h <= 30 else self.ICON_X + int((self.row_h - 8) * 1.5) + 12
+        """Return the x offset of the name text (before tree indentation)."""
+        return self.TEXT_X
+
+    def indent(self, index) -> int:
+        """Horizontal shift of the checkbox, icon and name (tree mode: arrow column + depth)."""
+        if not self.tree:
+            return 0
+        e = self.node_of(index) if self.node_of else None
+        return self.ARROW_W + self.STEP * (e.depth if e is not None else 0)
+
+    def arrow_rect(self, index, row_rect: QRect) -> QRect | None:
+        """Clickable area of the expand arrow of a folder row (tree mode), else None."""
+        if not self.tree or self.node_of is None:
+            return None
+        e = self.node_of(index)
+        if e is None or not e.is_dir:
+            return None
+        x = row_rect.x() + self.STEP * e.depth + 4
+        return QRect(x, row_rect.y(), self.ARROW_W, row_rect.height())
 
     def paint(self, p, option, index):
-        """Paint the checkbox, icon or preview, and the elided name."""
+        """Paint the expand arrow (tree mode), checkbox, icon or thumbnail, and the elided name."""
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         style = opt.widget.style() if opt.widget else None
@@ -1056,9 +1133,22 @@ class NameDelegate(QStyledItemDelegate):
             style.drawPrimitive(QStyle.PE_PanelItemViewItem, opt, p, opt.widget)
         selected = bool(opt.state & QStyle.State_Selected)
         hover = bool(opt.state & QStyle.State_MouseOver)
-        r = opt.rect
+        full = opt.rect
+        ind = self.indent(index)
+        r = QRect(full.x() + ind, full.y(), max(0, full.width() - ind), full.height())
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
+        ar = self.arrow_rect(index, full)
+        if ar is not None:
+            e = self.node_of(index)
+            c = QColor(T["seltext"] if selected else T["dim"])
+            cx, cy = ar.x() + 7.5, ar.center().y() + 0.5
+            path = QPainterPath()
+            if e.expanded:
+                path.moveTo(cx - 4, cy - 2); path.lineTo(cx, cy + 2); path.lineTo(cx + 4, cy - 2)
+            else:
+                path.moveTo(cx - 2, cy - 4); path.lineTo(cx + 2, cy); path.lineTo(cx - 2, cy + 4)
+            p.strokePath(path, QPen(c, 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         cb = QRectF(r.x() + self.CB, r.center().y() - 7.5, 15, 15)
         if selected:
             _rounded(p, cb, 3.5, pen=QPen(QColor(T["seltext"]), 1.5))
@@ -1073,40 +1163,25 @@ class NameDelegate(QStyledItemDelegate):
             _rounded(p, cb, 3.5, pen=QPen(c, 1.2))
         icon = index.data(Qt.DecorationRole)
         tx = self.text_x()
-        if self.row_h > 30:
-            box = QRect(r.x() + self.ICON_X, r.y() + 4, int((self.row_h - 8) * 1.5), self.row_h - 8)
-            path = self.path_of(index) if PREVIEWS["on"] else None
-            thumbs = services()["thumbs"]
-            pm = thumbs.get(path) if path and thumbs.can_preview(path) else None
+        # petite miniature à la place de l'icône (comme Dolphin)
+        path = self.path_of(index) if PREVIEWS["on"] else None
+        thumbs = services()["thumbs"]
+        pm = thumbs.get(path) if path and thumbs.can_preview(path) else None
+        if pm is not None and not pm.isNull():
             p.setRenderHint(QPainter.SmoothPixmapTransform)
-            if pm is not None and not pm.isNull():
-                draw_preview(p, box, pm, ext_of(path) in VIDEO_EXTS, T["border"])
-            elif isinstance(icon, QIcon):
-                isz = min(box.height(), max(18, int(self.row_h * 0.62)))
-                ir = QRect(0, 0, isz, isz)
-                ir.moveCenter(box.center())
-                icon.paint(p, ir)
-        else:
-            # vue compacte : petite miniature à la place de l'icône (comme Dolphin)
-            path = self.path_of(index) if PREVIEWS["on"] else None
-            thumbs = services()["thumbs"]
-            pm = thumbs.get(path) if path and thumbs.can_preview(path) else None
-            if pm is not None and not pm.isNull():
-                p.setRenderHint(QPainter.SmoothPixmapTransform)
-                box = QRect(r.x() + self.ICON_X - 4, r.y() + 4, 26, r.height() - 8)
-                draw_preview(p, box, pm, False, T["border"])
-            elif isinstance(icon, QIcon):
-                icon.paint(p, QRect(r.x() + self.ICON_X, r.center().y() - 9, 18, 18))
-        p.setPen(QColor(T["seltext"] if selected else T["text"]))
+            box = QRect(r.x() + self.ICON_X - 4, r.y() + 4, 26, r.height() - 8)
+            draw_preview(p, box, pm, False, T["border"])
+        elif isinstance(icon, QIcon):
+            icon.paint(p, QRect(r.x() + self.ICON_X, r.center().y() - 9, 18, 18))
         tr = QRect(r.x() + tx, r.y(), r.width() - tx - 6, r.height())
-        text = opt.fontMetrics.elidedText(index.data(Qt.DisplayRole) or "", Qt.ElideMiddle, tr.width())
-        p.drawText(tr, Qt.AlignVCenter | Qt.AlignLeft, text)
+        draw_name(p, tr, index.data(Qt.DisplayRole) or "", opt.fontMetrics, Qt.AlignLeft,
+                  QColor(T["seltext"] if selected else T["text"]), self.query(), selected)
         p.restore()
 
     def updateEditorGeometry(self, editor, option, index):
         """Place the rename editor over the name text."""
         r = option.rect
-        tx = self.text_x()
+        tx = self.text_x() + self.indent(index)
         h = min(r.height() - 4, 28)
         editor.setGeometry(QRect(r.x() + tx - 4, r.center().y() - h // 2, r.width() - tx, h))
 
@@ -1157,6 +1232,7 @@ class ListDelegate(QStyledItemDelegate):
         super().__init__(view)
         self.view = view
         self.path_of = path_of
+        self.query = lambda: ""   # current filter text (matching letters in blue)
 
     def sizeHint(self, option, index):
         return QSize(240, 28)
@@ -1167,7 +1243,7 @@ class ListDelegate(QStyledItemDelegate):
         thumbs = services()["thumbs"]
         pm = thumbs.cache.get(path) if path in thumbs.cache else None
         cached_item_paint(p, option, index, self._paint,
-                          (path, pm.cacheKey() if pm is not None else 0, PREVIEWS["on"]))
+                          (path, pm.cacheKey() if pm is not None else 0, PREVIEWS["on"], self.query()))
 
     def _paint(self, p, option, index):
         """Paint the row background, thumbnail or icon, and name."""
@@ -1190,10 +1266,9 @@ class ListDelegate(QStyledItemDelegate):
             icon = index.data(Qt.DecorationRole)
             if isinstance(icon, QIcon):
                 icon.paint(p, QRect(r.x() + 8, r.center().y() - 9, 18, 18))
-        p.setPen(QColor(T["seltext"] if selected else T["text"]))
         tr = QRect(r.x() + 36, r.y(), r.width() - 40, r.height())
-        name = index.data(Qt.DisplayRole) or ""
-        p.drawText(tr, Qt.AlignVCenter | Qt.AlignLeft, option.fontMetrics.elidedText(name, Qt.ElideMiddle, tr.width()))
+        draw_name(p, tr, index.data(Qt.DisplayRole) or "", option.fontMetrics, Qt.AlignLeft,
+                  QColor(T["seltext"] if selected else T["text"]), self.query(), selected)
         p.restore()
 
     def updateEditorGeometry(self, editor, option, index):
@@ -1211,6 +1286,7 @@ class GridDelegate(QStyledItemDelegate):
         self.path_of = path_of
         self.size_text = size_text
         self.thumb = 150
+        self.query = lambda: ""   # current filter text (matching letters in blue)
 
     def cell(self) -> QSize:
         """Return the grid cell size for the current thumbnail size."""
@@ -1227,7 +1303,7 @@ class GridDelegate(QStyledItemDelegate):
         pm = thumbs.cache.get(path) if path in thumbs.cache else None
         cached_item_paint(p, option, index, self._paint,
                           (path, pm.cacheKey() if pm is not None else 0, PREVIEWS["on"], self.thumb,
-                           self.size_text(index)))
+                           self.size_text(index), self.query()))
 
     def _paint(self, p, option, index):
         """Paint the card background, thumbnail or icon, name and size."""
@@ -1262,8 +1338,7 @@ class GridDelegate(QStyledItemDelegate):
         fm = option.fontMetrics
         name = index.data(Qt.DisplayRole) or ""
         nr = QRect(r.x() + 6, th.bottom() + 8, r.width() - 12, fm.height())
-        p.setPen(QColor(T["text"]))
-        p.drawText(nr, Qt.AlignHCenter | Qt.AlignVCenter, fm.elidedText(name, Qt.ElideMiddle, nr.width()))
+        draw_name(p, nr, name, fm, Qt.AlignHCenter, QColor(T["text"]), self.query())
         sz = self.size_text(index)
         if sz:
             sr = QRect(nr.x(), nr.bottom() + 3, nr.width(), fm.height())
@@ -1423,8 +1498,9 @@ def stylesheet() -> str:
     /* --- en-têtes (barre de titre / onglets) --- */
     #paneHeader, #sideHeader, #previewHeader {{ background: {t['head']}; }}
     QTabBar#tabs {{ background: transparent; border: none; }}
-    QTabBar#tabs::tab {{ background: transparent; color: {t['dim']}; height: 38px; padding: 0 6px 0 12px;
-        min-width: 120px; max-width: 220px; border: none; border-right: 1px solid {t['border']}; text-align: left; }}
+    QTabBar#tabs::tab {{ background: transparent; color: {t['dim']}; height: 32px; margin: 0 1px;
+        padding: 0 6px 0 12px; min-width: 120px; max-width: 220px; border: none;
+        border-top-left-radius: 8px; border-top-right-radius: 8px; text-align: left; }}
     QTabBar#tabs::tab:selected {{ background: {t['base']}; color: {t['text']}; }}
     QTabBar#tabs::tab:hover:!selected {{ background: {t['side']}; color: {t['text']}; }}
     QTabBar#tabs[active="true"]::tab:selected {{ border-top: 2px solid {t['acc']}; }}

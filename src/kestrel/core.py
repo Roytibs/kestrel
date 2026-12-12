@@ -89,6 +89,25 @@ def fuzzy_score(query: str, text: str) -> int:
     return score - len(t) // 4
 
 
+def fuzzy_positions(query: str, text: str) -> list[int]:
+    """Indexes of the characters of text that fuzzy_score matches with query (to highlight
+    them): the substring if query appears as one, else the greedy subsequence. [] if no match."""
+    if not query:
+        return []
+    t, q = text.lower(), query.lower()
+    pos = t.find(q)
+    if pos >= 0:
+        return list(range(pos, pos + len(q)))
+    out, ti = [], 0
+    for ch in q:
+        ti = t.find(ch, ti)
+        if ti < 0:
+            return []
+        out.append(ti)
+        ti += 1
+    return out
+
+
 def open_terminal(path: str) -> bool:
     """Open the first available terminal emulator in path; return True on success."""
     candidates = [

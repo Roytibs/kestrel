@@ -20,11 +20,11 @@ from PySide6.QtCore import (QDir, QEvent, QFileInfo, QFileSystemWatcher, QItemSe
                             QSortFilterProxyModel, QStandardPaths,
                             QStorageInfo, Qt, QThread, QTimer, QTranslator,
                             QUrl, Signal, Slot)
-from PySide6.QtCore import QPointF, QRect, QRectF
+from PySide6.QtCore import QEasingCurve, QElapsedTimer, QPointF, QRect, QRectF
 from PySide6.QtGui import (QAbstractFileIconProvider, QAction, QActionGroup, QColor,
                            QCursor, QDesktopServices, QDrag, QFont, QIcon,
                            QImageReader, QKeySequence, QMouseEvent, QPainter,
-                           QPainterPath, QPalette, QPen, QPixmap)
+                           QPainterPath, QPalette, QPen, QPixmap, QRegion, QBitmap)
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCompleter, QStyleOptionViewItem,
                                QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFileSystemModel, QFormLayout,
                                QPushButton, QFrame, QHBoxLayout,
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCompleter, QSty
                                QListView, QListWidget, QListWidgetItem,
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
                                QProgressDialog, QScrollBar, QSizePolicy, QSlider, QSplitter,
-                               QStackedWidget, QTabBar, QToolButton,
+                               QStackedWidget, QStyle, QStyledItemDelegate, QTabBar, QToolButton,
                                QTreeView, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
 
@@ -45,7 +45,7 @@ from .dirmodel import DirModel
 from .inspector import Inspector
 from .properties import AppChooser, PropertiesDialog, open_files, set_default_app
 from . import archive, devices, tags
-from .look import (T, ActionDelegate, GridDelegate, ListDelegate, NameDelegate,
+from .look import (T, ActionDelegate, GridDelegate, ListDelegate, NameDelegate, draw_name,
                    SidebarDelegate, color_icon, icon_for, services, smooth,
                    special_name, ui_icon)
 
@@ -570,6 +570,30 @@ class FastTree(QTreeView):
         painter.drawPixmap(r.topLeft(), pm)
 
 
+class ResultNameDelegate(QStyledItemDelegate):
+    """Name column of the recursive search results: the usual item, with the letters that
+    match the search in the accent colour."""
+
+    def __init__(self, view, query):
+        super().__init__(view)
+        self.query = query
+
+    def paint(self, p, option, index):
+        """Paint the row without its text, then the name with the matches highlighted."""
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        name = opt.text
+        opt.text = ""
+        style = opt.widget.style() if opt.widget else QApplication.style()
+        style.drawControl(QStyle.CE_ItemViewItem, opt, p, opt.widget)
+        tr = style.subElementRect(QStyle.SE_ItemViewItemText, opt, opt.widget)
+        selected = bool(opt.state & QStyle.State_Selected)
+        p.save()
+        draw_name(p, tr.adjusted(2, 0, -2, 0), name, opt.fontMetrics, Qt.AlignLeft,
+                  QColor(T["seltext"] if selected else T["text"]), self.query(), selected)
+        p.restore()
+
+
 class ResultItem(QTreeWidgetItem):
     """Result row with natural sort and numeric sort of sizes and dates."""
 
@@ -595,9 +619,9 @@ class _SearchBridge(QObject):
 
 class ViewLevelPopup(QFrame):
     """View selector: mode buttons + slider (like File Pilot's % pill)."""
-    LEVELS = (("Vignettes XL", "grid", 100, 80, 101), ("Vignettes", "grid", 55, 40, 80),
-              ("Petites icônes", "grid", 22, 20, 40), ("Liste", "list", 14, 10, 20),
-              ("Détails + aperçus", "columns", 7, 3, 10), ("Détails", "columns", 0, 0, 3))
+    LEVELS = (("Icônes XL", "grid", 100, 83, 101), ("Grandes icônes", "grid", 65, 48, 83),
+              ("Icônes moyennes", "grid", 30, 30, 48), ("Liste", "list", 20, 20, 30),
+              ("Arbre", "subfolders", 10, 10, 20), ("Détails", "columns", 0, 0, 10))
 
     def __init__(self, view: "FolderView"):
         """Build one button per view level and the vertical zoom slider."""
@@ -665,10 +689,18 @@ class FolderView(QWidget):
     COL_WIDTH = {1: 90, 2: 140, 3: 128, 4: 128, 5: 70, 6: 70}
     AUTO_HIDE = (4, 3, 5, 6, 2)               # ordre de masquage quand la place manque
 
+    # view levels, as in File Pilot: Détails 0, Arbre 10, Liste 20, icônes 30 (M) … 65 (L) … 100 (XL)
+    MODE_WIDGET = (0, 0, 1, 2)   # mode -> page of the stack: details and tree share the tree view
+
     @staticmethod
     def mode_of(level: int) -> int:
-        """Map a view level (0-100) to a mode: 0 details, 1 list, 2 thumbnails."""
-        return 0 if level < 10 else (1 if level < 20 else 2)
+        """Map a view level (0-100) to a mode: 0 details, 1 tree, 2 list, 3 icons."""
+        return 0 if level < 10 else 1 if level < 20 else 2 if level < 30 else 3
+
+    @staticmethod
+    def thumb_of(level: int) -> int:
+        """Icon size for an icons level: 64 px at 30 %, 160 px at 65 %, 256 px at 100 %."""
+        return int(64 + (max(30, level) - 30) * 192 / 70)
 
     def __init__(self, path: str, settings: QSettings, parent=None):
         """Build the toolbar, the three folder views, the results list and the bottom bar, then open path."""
@@ -740,7 +772,10 @@ class FolderView(QWidget):
         self.tree.sortByColumn(0, Qt.AscendingOrder)
         self.tree.setMouseTracking(True)
         self.tree.setIndentation(0)
-        self.tree.setItemDelegateForColumn(0, NameDelegate(self.tree, self.proxy.path_of))
+        self.name_delegate = NameDelegate(self.tree, self.proxy.path_of,
+                                          lambda i: self.model.entry(self.proxy.mapToSource(i)))
+        self.tree.setItemDelegateForColumn(0, self.name_delegate)
+        self.name_delegate.query = lambda: self.proxy.pattern
         hdr = self.tree.header()
         hdr.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         hdr.setHighlightSections(False)
@@ -768,6 +803,7 @@ class FolderView(QWidget):
         self.listv.setMouseTracking(True)
         self.listv.setTextElideMode(Qt.ElideMiddle)
         self.listv.setItemDelegate(ListDelegate(self.listv, self.proxy.path_of))
+        self.listv.itemDelegate().query = lambda: self.proxy.pattern
 
         # --- vue vignettes
         self.grid = QListView(self)
@@ -779,6 +815,7 @@ class FolderView(QWidget):
         self.grid.setMouseTracking(True)
         self.grid.setSpacing(4)
         self.grid_delegate = GridDelegate(self.grid, self.proxy.path_of, self._grid_size_text)
+        self.grid_delegate.query = lambda: self.proxy.pattern
         self.grid.setItemDelegate(self.grid_delegate)
         self.listv.setSelectionModel(self.tree.selectionModel())
         self.grid.setSelectionModel(self.tree.selectionModel())
@@ -810,6 +847,7 @@ class FolderView(QWidget):
         self.results.sortByColumn(1, Qt.AscendingOrder)
         self.results.setIconSize(QSize(18, 18))
         self.results.setMouseTracking(True)
+        self.results.setItemDelegateForColumn(0, ResultNameDelegate(self.results, lambda: self.filter.text().strip()))
         smooth(self.results)
         rh = self.results.header()
         rh.setSectionResizeMode(0, QHeaderView.Interactive)
@@ -830,6 +868,7 @@ class FolderView(QWidget):
         self.stack = QStackedWidget(self)
         for w in (self.tree, self.listv, self.grid, self.results):
             self.stack.addWidget(w)
+        self._transition = ViewTransition(self)
         sm = self.tree.selectionModel()
         sm.selectionChanged.connect(lambda *_: self._sel_changed())
         sm.currentChanged.connect(lambda *_: self.selectionChanged.emit())
@@ -955,37 +994,54 @@ class FolderView(QWidget):
 
     def view(self) -> QAbstractItemView:
         """View of the current folder (details, list or thumbnails)."""
-        return self.folder_views[self.mode_of(self.level)]
+        return self.folder_views[self.MODE_WIDGET[self.mode_of(self.level)]]
 
     def active_widget(self):
         """Return the results list when a recursive search is shown, else the folder view."""
         return self.results if self._results_on else self.view()
 
+    def _layout_key(self, level: int):
+        """What the views look like at level: (mode, icon size in icons mode)."""
+        mode = self.mode_of(level)
+        return mode, (self.thumb_of(level) if mode == 3 else None)
+
     def set_level(self, level: int, save: bool = True):
-        """Set the view level (0-100): pick the mode, row height or thumbnail size."""
-        self.level = max(0, min(100, int(level)))
-        mode = self.mode_of(self.level)
-        if mode == 2:
-            thumb = int(56 + (self.level - 20) * (264 / 80))
+        """Set the view level (0-100): details, tree, list, or icons of a given size.
+
+        Any visible change (mode, icon size) is animated by ViewTransition."""
+        level = max(0, min(100, int(level)))
+        old_key = self._layout_key(self.level) if hasattr(self, "grid_delegate") else None
+        self.level = level
+        mode, thumb = self._layout_key(level)
+        animate = (old_key is not None and old_key != (mode, thumb) and not self._results_on
+                   and self.stack.isVisible() and self.stack.width() > 0)
+        before = None
+        if animate:
+            # a transition already running: start from what is on screen, not from the real view
+            before = (self._transition.current_capture()
+                      or ViewTransition.capture(self.stack, self.stack.currentWidget(), self.proxy.path_of))
+        if mode == 3:
             self.grid_delegate.thumb = thumb
             self.grid.setGridSize(self.grid_delegate.cell())
-        elif mode == 0:
-            # 0-2 : lignes normales ; 3-9 : détails avec aperçus (lignes de 48 à 132 px)
-            row_h = 30 if self.level < 3 else 48 + (self.level - 3) * 14
-            nd = self.tree.itemDelegateForColumn(0)
-            if nd.row_h != row_h:
-                nd.row_h = row_h
-                self.tree.clear_row_cache()
-                self.tree.doItemsLayout()
-                self.tree.viewport().update()
+        tree = mode == 1
+        if self.name_delegate.tree != tree:
+            if not tree:
+                self.model.collapse_all()
+            self.name_delegate.tree = tree
+            self.tree.clear_row_cache()
+            self.tree.viewport().update()
         if not self._results_on:
             had_focus = self.stack.currentWidget().hasFocus()
-            self.stack.setCurrentIndex(mode)
+            self.stack.setCurrentIndex(self.MODE_WIDGET[mode])
             root = self.tree.rootIndex()
             self.view().setRootIndex(root)
+            if before is not None:
+                self.view().doItemsLayout()   # list views lay out lazily: place the items now
+                self._transition.start(before, ViewTransition.capture(self.stack, self.view(), self.proxy.path_of),
+                                       QColor(T["base"]))
             if had_focus:
                 self.view().setFocus()
-        icon = ("columns", "list", "grid")[mode]
+        icon = ("columns", "subfolders", "list", "grid")[mode]
         self.b_level.setIcon(ui_icon(icon))
         self.b_level.setIconSize(QSize(14, 14))
         self.b_level.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
@@ -993,13 +1049,33 @@ class FolderView(QWidget):
         if save:
             self.settings.setValue("viewLevel", self.level)
 
+    def step_level(self, direction: int):
+        """One zoom step (Ctrl+wheel, Ctrl+= / Ctrl+-): 10 % stops from Détails to the first
+        icons level (0, 10, 20, 30), then 5 % steps through the icon sizes (30-100)."""
+        lvl = self.level
+        if direction > 0:
+            new = (lvl // 10 + 1) * 10 if lvl < 30 else lvl + 5
+        else:
+            new = (lvl - 1) // 10 * 10 if lvl <= 30 else max(30, lvl - 5)
+        self.set_level(max(0, min(100, new)))
+
+    def toggle_expand(self, index):
+        """Tree mode: unfold or fold the folder at a proxy index."""
+        src = self.proxy.mapToSource(index.siblingAtColumn(0))
+        if self.model.is_expanded(src):
+            self.model.collapse(src)
+        elif not self.model.expand(src):
+            e = self.model.entry(src)
+            if e is not None and e.is_dir:
+                self.toast("Impossible d'ouvrir ce dossier")
+
     def set_mode(self, mode: int):
-        """Switch to a mode (0 details, 1 thumbnails, 2 list) at its default level."""
-        self.set_level({0: 0, 1: 55, 2: 14}.get(mode, 0))
+        """Switch to a mode (0 details, 1 icons, 2 list, 3 tree) at its default level."""
+        self.set_level({0: 0, 1: 65, 2: 20, 3: 10}.get(mode, 0))
 
     def set_thumb_size(self, s: int):
-        """Set the level matching a thumbnail size in pixels."""
-        self.set_level(int(20 + (max(56, min(320, s)) - 56) * 80 / 264))
+        """Set the level matching an icon size in pixels."""
+        self.set_level(int(round(30 + (max(64, min(256, s)) - 64) * 70 / 192)))
 
     def _level_popup(self):
         """Open the view-level popup above the pill button."""
@@ -1322,6 +1398,7 @@ class FolderView(QWidget):
         self._search_token += 1
         self._show_results(False)
         self.proxy.set_pattern(text)
+        self.tree.clear_row_cache()   # row images carry the highlighted letters
         self.proxy.sort(self.tree.header().sortIndicatorSection(), self.tree.header().sortIndicatorOrder())
         first = self.proxy.index(0, 0, self.view().rootIndex())
         if first.isValid():
@@ -1338,7 +1415,7 @@ class FolderView(QWidget):
                     or "sous-dossiers" in self.toast_lbl.text():
                 self.toast_lbl.hide()
             self.results.clear()
-            self.stack.setCurrentIndex(self.mode_of(self.level))
+            self.stack.setCurrentIndex(self.MODE_WIDGET[self.mode_of(self.level)])
 
     def _start_search(self):
         """Start a recursive name search in a background thread."""
@@ -1441,7 +1518,12 @@ class FolderView(QWidget):
                 idx = self.tree.indexAt(pos)
                 if idx.isValid():
                     r = self.tree.visualRect(idx.siblingAtColumn(0))
-                    if r.x() + NameDelegate.CB - 5 <= pos.x() <= r.x() + NameDelegate.CB + 20 and r.contains(pos):
+                    ar = self.name_delegate.arrow_rect(idx.siblingAtColumn(0), r)
+                    if ar is not None and ar.contains(pos):
+                        self.toggle_expand(idx)
+                        return True
+                    cbx = r.x() + self.name_delegate.indent(idx.siblingAtColumn(0)) + NameDelegate.CB
+                    if cbx - 5 <= pos.x() <= cbx + 20 and r.contains(pos):
                         sm = self.tree.selectionModel()
                         sm.select(idx, QItemSelectionModel.SelectionFlag.Toggle | QItemSelectionModel.SelectionFlag.Rows)
                         sm.setCurrentIndex(idx, QItemSelectionModel.SelectionFlag.NoUpdate)
@@ -1465,8 +1547,32 @@ class FolderView(QWidget):
                 self.forward()
                 return True
         if t == QEvent.Wheel and obj in viewports and ev.modifiers() & Qt.ControlModifier:
-            self.set_level(self.level + (5 if ev.angleDelta().y() > 0 else -5))
+            self.step_level(1 if ev.angleDelta().y() > 0 else -1)
             return True
+        if t == QEvent.MouseButtonDblClick and obj is self.tree.viewport() and self.name_delegate.tree:
+            pos = ev.position().toPoint()
+            idx = self.tree.indexAt(pos)
+            if idx.isValid():
+                ar = self.name_delegate.arrow_rect(idx.siblingAtColumn(0), self.tree.visualRect(idx.siblingAtColumn(0)))
+                if ar is not None and ar.contains(pos):
+                    self.toggle_expand(idx)   # a quick second click on the arrow: fold again
+                    return True
+        if (t == QEvent.KeyPress and obj is self.tree and self.name_delegate.tree
+                and ev.key() in (Qt.Key_Right, Qt.Key_Left) and obj.state() != QAbstractItemView.EditingState
+                and not ev.modifiers() & (Qt.ControlModifier | Qt.AltModifier)):
+            idx = self.tree.currentIndex()
+            if idx.isValid():
+                src = self.proxy.mapToSource(idx)
+                e = self.model.entry(src)
+                if ev.key() == Qt.Key_Right and e is not None and e.is_dir and not e.expanded:
+                    self.toggle_expand(idx)
+                elif ev.key() == Qt.Key_Left and e is not None and e.expanded:
+                    self.toggle_expand(idx)
+                elif ev.key() == Qt.Key_Left and e is not None and e.parent is not None:
+                    up = self.proxy.mapFromSource(self.model.index(e.parent.path))
+                    if up.isValid():
+                        self.tree.setCurrentIndex(up)
+                return True
         if t == QEvent.KeyPress:
             if obj in views or obj is self.results:
                 editing = obj is not self.results and obj.state() == QAbstractItemView.EditingState
@@ -1541,6 +1647,334 @@ class FolderView(QWidget):
 # --------------------------------------------------------------------------
 # Boutons de fenêtre (barre de titre intégrée)
 # --------------------------------------------------------------------------
+class ViewTransition(QWidget):
+    """Animated change of view mode (details, list, thumbnails), item by item.
+
+    Before the switch, capture() grabs the folder view and the rectangle of every visible
+    item; after it, the same is done for the new view. Each item present in both is then cut
+    out of the two grabs and flies from its old rectangle to its new one, growing or shrinking
+    as it goes, its old look dissolving into the new. Everything else (headers, columns, items
+    that only one layout shows) cross-fades in the background. The overlay is opaque and covers
+    only the view, so the real view underneath is not repainted during the animation."""
+    DURATION = 300
+    MAX_ITEMS = 600
+    XFADE = (0.3, 0.7)   # part of the animation (eased time) where items swap old look for new
+
+    def __init__(self, parent: QWidget):
+        """Create the hidden, mouse-transparent overlay."""
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WA_OpaquePaintEvent)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.hide()
+        self._t = 1.0
+        self._bg_old = self._bg_new = None
+        self._items = []
+        self._rows = []
+        # Frame clock, like SmoothScroller: a precise timer at the refresh rate of the window's
+        # screen, and the animation advanced by exact multiples of the refresh period (Qt's
+        # animation timer runs at a coarse ~60 Hz, which judders on a 120-240 Hz screen).
+        self._ease = QEasingCurve(QEasingCurve.InOutCubic)
+        self._clock = QElapsedTimer()
+        self._clock.start()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setTimerType(Qt.PreciseTimer)
+        self._timer.timeout.connect(self._tick)
+        self._t0 = None
+        self._period = 1e9 / 60
+        self._refresh = 1e9 / 60
+        self._cost = 0.0    # typical time to paint and show a frame (ns), median of _costs
+        self._costs = []
+
+    @classmethod
+    def capture(cls, stack: QWidget, view: QAbstractItemView, key_of):
+        """Grab stack and return (pixmap, {key_of(index): rect in stack coordinates}) for the
+        visible items (key_of gives a stable key, the path, so items match across layouts)."""
+        pm = stack.grab()
+        vp = view.viewport()
+        off = vp.mapTo(stack, QPoint(0, 0))
+        area = vp.rect()
+        model, root = view.model(), view.rootIndex()
+        rects = {}
+        seen = False
+        tree = isinstance(view, QTreeView)
+        name_delegate = view.itemDelegateForColumn(0) if tree else None
+        indent = getattr(name_delegate, "indent", None)
+        for row in range(model.rowCount(root)):
+            idx = model.index(row, 0, root)
+            r = view.visualRect(idx)
+            if r.isValid() and r.intersects(area):
+                if tree:
+                    # the row's content (checkbox, icon, name), after the tree arrow and indentation:
+                    # entering the tree view slides it right while the arrows fade in behind
+                    if indent is not None:
+                        r = r.adjusted(indent(idx), 0, 0, 0)
+                    rects[key_of(idx)] = r.translated(off)
+                else:
+                    rects[key_of(idx)] = r.intersected(area).translated(off)
+                seen = True
+                if len(rects) >= cls.MAX_ITEMS:
+                    break
+            elif seen and isinstance(view, QTreeView):
+                break   # rows are stacked: past the last visible one
+        return pm, rects
+
+    @staticmethod
+    def _crop(pm: QPixmap, r: QRect) -> QPixmap:
+        """Cut r (logical coordinates) out of pm, honouring its device pixel ratio."""
+        d = pm.devicePixelRatio()
+        sub = pm.copy(QRect(round(r.x() * d), round(r.y() * d), round(r.width() * d), round(r.height() * d)))
+        sub.setDevicePixelRatio(d)
+        return sub
+
+    def start(self, old, new, base: QColor):
+        """Animate from capture old to capture new (both from capture())."""
+        self._timer.stop()
+        (pm_old, rects_old), (pm_new, rects_new) = old, new
+        common = [row for row in rects_old if row in rects_new]
+        self._items = [(QRectF(rects_old[r]), QRectF(rects_new[r]),
+                        self._trim(self._crop(pm_old, rects_old[r]), base),
+                        self._trim(self._crop(pm_new, rects_new[r]), base)) for r in common]
+        self._rows = common
+        # backgrounds: the grabs with the flying items blanked out
+        self._bg_old, self._bg_new = QPixmap(pm_old), QPixmap(pm_new)
+        for pm, rects in ((self._bg_old, rects_old), (self._bg_new, rects_new)):
+            p = QPainter(pm)
+            for r in common:
+                p.fillRect(rects[r], base)
+            p.end()
+        self._base = base
+        self._t = 0.0
+        stack = self.parentWidget().stack
+        self.setGeometry(stack.geometry())
+        self.raise_()
+        self.show()
+        # the real view is hidden under the overlay: freeze its painting meanwhile (a thumbnail
+        # arriving would repaint it, and the overlay over it, off the frame cadence)
+        stack.setUpdatesEnabled(False)
+        scr = self.screen()
+        hz = scr.refreshRate() if scr is not None else 60.0
+        self._refresh = 1e9 / (hz if hz >= 30 else 60.0)
+        self._period = self._refresh
+        self._period = self._cadence(self._refresh, self._cost)
+        self._t0 = None    # the clock starts at the first frame actually shown
+        self._frames = []  # (time, cost) of each frame, for the diagnostic (Ctrl+Shift+F12)
+        self._timer.start(0)
+
+    def is_running(self) -> bool:
+        """True while a transition is on screen."""
+        return self.isVisible() and self._bg_old is not None
+
+    def _cadence(self, refresh: float, cost: float) -> float:
+        """Frame period: the screen's refresh period, or a multiple of it when a frame takes
+        too long to paint (every 2nd refresh at 180 Hz = 90 steady frames per second looks
+        smoother than 180 Hz with irregularly dropped frames). Hysteresis keeps it from
+        flipping between two cadences."""
+        n = max(1, round(self._period / refresh)) if refresh else 1
+        while n < 3 and cost > 0.85 * n * refresh:
+            n += 1
+        while n > 1 and cost < 0.5 * (n - 1) * refresh:
+            n -= 1
+        return n * refresh
+
+    def _tick(self):
+        """Advance to the current frame of the refresh cadence and schedule the next one."""
+        now = self._clock.nsecsElapsed()
+        if self._t0 is None:
+            self._t0 = now
+        k = max(0, round((now - self._t0) / self._period))
+        progress = min(1.0, k * self._period / (self.DURATION * 1e6))
+        if progress >= 1.0:
+            self._report()
+            self._done()
+            return
+        self._t = self._ease.valueForProgress(progress)
+        self.repaint()    # now, so the frame is timed (painting and flushing to the screen)
+        dt = self._clock.nsecsElapsed() - now
+        self._frames.append((now, dt))
+        if k > 0:   # the first frame also pays for warming up: not representative
+            # median of the last frames: one slow frame (another app, the compositor) must
+            # not slow the whole animation down
+            self._costs = (self._costs + [dt])[-7:]
+            self._cost = sorted(self._costs)[len(self._costs) // 2]
+        # within one animation the cadence may only slow down: switching back and forth is
+        # exactly the irregular pacing this avoids
+        period = max(self._period, self._cadence(self._refresh, self._cost))
+        if period != self._period:   # switch cadence keeping the current time
+            self._t0 = now - progress * self.DURATION * 1e6
+            self._period = period
+            k = int((now - self._t0) / period)
+        now = self._clock.nsecsElapsed()      # after painting
+        nxt = self._t0 + (int((now - self._t0) / self._period) + 1) * self._period
+        if nxt - now < 1e6:    # under the timer's 1 ms resolution: take the following slot
+            nxt += self._period
+        self._timer.start(max(1, int(round((nxt - now) / 1e6))))
+
+    def _report(self):
+        """With the scroll diagnostic on (Ctrl+Shift+F12), show this animation's frame pacing."""
+        fr = self._frames
+        if not look.SCROLL_DEBUG["on"] or not look.SCROLL_DEBUG["hook"] or len(fr) < 4:
+            return
+        gaps = [(b[0] - a[0]) / 1e6 for a, b in zip(fr[1:], fr[2:])]
+        costs = [c / 1e6 for _, c in fr[1:]]
+        fps = 1000 * len(gaps) / sum(gaps) if sum(gaps) else 0
+        look.SCROLL_DEBUG["hook"](
+            f"Animation : {fps:.0f} i/s · cadence ÷{round(self._period / self._refresh)} · écran "
+            f"{1e9 / self._refresh:.0f} Hz · intervalle {min(gaps):.1f}–{max(gaps):.1f} ms · image "
+            f"{sorted(costs)[len(costs) // 2]:.1f} ms (max {max(costs):.1f}) · {len(self._items)} éléments")
+
+    def seek(self, progress: float):
+        """Show the frame at progress (0-1) and stop the clock there (tests, screenshots)."""
+        self._timer.stop()
+        self._t = self._ease.valueForProgress(max(0.0, min(1.0, progress)))
+        self.repaint()
+
+    def _rect_at(self, a: QRectF, b: QRectF) -> QRectF:
+        """Interpolated rectangle of an item at the current time."""
+        t = self._t
+        return QRectF(a.x() + (b.x() - a.x()) * t, a.y() + (b.y() - a.y()) * t,
+                      a.width() + (b.width() - a.width()) * t, a.height() + (b.height() - a.height()) * t)
+
+    def current_capture(self):
+        """While animating, a capture of what is on screen (to chain a new transition
+        smoothly, e.g. Ctrl+wheel steps in quick succession); None otherwise."""
+        if not self.is_running():
+            return None
+        pm = self.grab()
+        rects = {row: self._rect_at(a, b).toAlignedRect() for row, (a, b, _o, _n) in zip(self._rows, self._items)}
+        self._timer.stop()
+        self._done()
+        return pm, rects
+
+    def _done(self):
+        """Drop the pixmaps once the animation is over."""
+        self._timer.stop()
+        stack = self.parentWidget().stack
+        if not stack.updatesEnabled():
+            stack.setUpdatesEnabled(True)
+        self.hide()
+        self._items = []
+        self._bg_old = self._bg_new = None
+
+    @staticmethod
+    def _trim(pm: QPixmap, base: QColor):
+        """Cut an item image down to its content: (image, its rect inside the item, item size).
+
+        The empty part of an item (most of an icon cell) is the plain background colour, which
+        the background layer already shows; skipping it saves most of the scaled drawing."""
+        d = pm.devicePixelRatio()
+        w, h = pm.width() / d, pm.height() / d
+        img = pm.toImage()
+        mask = img.createMaskFromColor(base.rgb(), Qt.MaskOutColor)
+        box = QRegion(QBitmap.fromImage(mask)).boundingRect()
+        if box.isEmpty() or (box.width() >= pm.width() - 2 and box.height() >= pm.height() - 2):
+            return pm, QRectF(0, 0, w, h), w, h
+        box = box.adjusted(-1, -1, 1, 1).intersected(pm.rect())
+        sub = pm.copy(box)
+        sub.setDevicePixelRatio(d)
+        return sub, QRectF(box.x() / d, box.y() / d, box.width() / d, box.height() / d), w, h
+
+    @staticmethod
+    def _draw_fit(p: QPainter, item, rect: QRectF):
+        """Draw an item (from _trim) scaled uniformly to fit rect, anchored at its top-left."""
+        pm, sub, w, h = item
+        if w <= 0 or h <= 0 or pm.isNull():
+            return
+        if abs(rect.height() - h) < 0.5 and abs(rect.width() - w) < 0.25 * w:
+            # same row, just shifted (details <-> tree): natural size, cut to the new width
+            p.save()
+            p.setClipRect(rect)
+            p.drawPixmap(QPointF(rect.x() + sub.x(), rect.y() + sub.y()), pm)
+            p.restore()
+            return
+        k = min(rect.width() / w, rect.height() / h)
+        p.drawPixmap(QRectF(rect.x() + sub.x() * k, rect.y() + sub.y() * k, sub.width() * k, sub.height() * k),
+                     pm, QRectF(pm.rect()))
+
+    def paintEvent(self, ev):
+        """Paint the current frame."""
+        self._paint_frame()
+
+    def _paint_frame(self):
+        """Draw the background cross-fade, then every item at its interpolated place."""
+        if self._bg_old is None:
+            return
+        t = self._t
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        # the new image is laid over the old one at rising opacity: where both look the same
+        # (columns, unchanged rows) nothing flickers, unlike a fade-out + fade-in
+        p.drawPixmap(0, 0, self._bg_old)
+        p.setOpacity(t)
+        p.drawPixmap(0, 0, self._bg_new)
+        # Each item shows its old look, then its new one; both are drawn only while they
+        # cross-fade, in the middle of the motion. Every item is a scaled, smoothed blit, the
+        # costly part of a frame (two per item would halve the frame rate on a HiDPI screen).
+        a0, a1 = self.XFADE
+        x = min(1.0, max(0.0, (t - a0) / (a1 - a0)))
+        if x <= 0.0:
+            p.setOpacity(1.0)
+            for a, b, pm_old, _pm_new in self._items:
+                self._draw_fit(p, pm_old, self._rect_at(a, b))
+        elif x >= 1.0:
+            p.setOpacity(1.0)
+            for a, b, _pm_old, pm_new in self._items:
+                self._draw_fit(p, pm_new, self._rect_at(a, b))
+        else:
+            for a, b, pm_old, pm_new in self._items:
+                r = self._rect_at(a, b)
+                p.setOpacity(1.0 - x if x > 0.5 else 1.0)    # old fully under the new until halfway
+                self._draw_fit(p, pm_old, r)
+                p.setOpacity(min(1.0, 2.0 * x))
+                self._draw_fit(p, pm_new, r)
+
+
+class WindowCorners(QWidget):
+    """Rounds the corners of the frameless window.
+
+    The window is translucent and this widget sits above everything else, covering only the
+    four corner squares (via a mask, so ordinary repaints elsewhere never reach it). There it
+    clears the pixels outside the rounded outline, anti-aliased, and strokes the border arc.
+    Children keep painting plain rectangles; when one repaints under a corner, Qt repaints this
+    widget on top of it, so the corner stays round."""
+    RADIUS = 10
+
+    def __init__(self, win: QMainWindow):
+        """Create the overlay over win; it ignores the mouse and never takes focus."""
+        super().__init__(win)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setFocusPolicy(Qt.NoFocus)
+
+    def fit(self):
+        """Cover the window, mask to the corners and stay on top (call on resize and show)."""
+        win = self.parentWidget()
+        self.setGeometry(win.rect())
+        s = self.RADIUS + 1
+        w, h = self.width(), self.height()
+        region = QRegion()
+        for x, y in ((0, 0), (w - s, 0), (0, h - s), (w - s, h - s)):
+            region += QRegion(x, y, s, s)
+        self.setMask(region)
+        self.raise_()
+
+    def paintEvent(self, ev):
+        """Clear outside the rounded outline and draw the border arcs."""
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        outline = QPainterPath()
+        outline.addRoundedRect(r, self.RADIUS, self.RADIUS)
+        outside = QPainterPath()
+        outside.addRect(QRectF(self.rect()))
+        p.setCompositionMode(QPainter.CompositionMode_Clear)
+        p.fillPath(outside.subtracted(outline), Qt.transparent)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        p.setPen(QPen(QColor(T["border"]), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(outline)
+
+
 class WindowControls(QWidget):
     """Minimize / maximize / close buttons for the integrated (frameless) title bar."""
     def __init__(self, win: QMainWindow):
@@ -1609,7 +2043,9 @@ class Pane(QWidget):
         self.bar.setElideMode(Qt.ElideRight)
         self.bar.setUsesScrollButtons(True)
         self.bar.setIconSize(QSize(16, 16))
-        self.bar.setFixedHeight(38)
+        # 6 px shorter than the header and aligned to its bottom: the tabs' rounded tops stand
+        # free and the selected tab joins the toolbar below (the gap above drags the window)
+        self.bar.setFixedHeight(32)
         self.bar.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.bar.setContextMenuPolicy(Qt.CustomContextMenu)
         self.bar.customContextMenuRequested.connect(self._tab_menu)
@@ -1617,7 +2053,7 @@ class Pane(QWidget):
                                 lambda: self.new_tab(self.current_view().current if self.current_view() else HOME), 16)
         self.plus.setFixedSize(34, 30)
         hl.addLayout(self.left_slot)
-        hl.addWidget(self.bar)
+        hl.addWidget(self.bar, 0, Qt.AlignBottom)
         hl.addSpacing(4)
         hl.addWidget(self.plus)
         hl.addStretch(1)
@@ -2760,6 +3196,8 @@ class MainWindow(QMainWindow):
         self.native_frame = self.settings.value("nativeFrame", False, bool)
         if not self.native_frame:
             self.setWindowFlag(Qt.FramelessWindowHint, True)
+            # translucent so WindowCorners can cut rounded corners out of the window
+            self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QApplication.windowIcon())
         self.resize(1360, 820)
@@ -2790,6 +3228,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         self.controls = WindowControls(self)
         self.controls.setVisible(not self.native_frame)
+        self.corners = WindowCorners(self) if not self.native_frame else None
 
         self.sidebar = Sidebar(self)
         self.sidebar.navigate.connect(self._sidebar_nav)
@@ -2902,7 +3341,27 @@ class MainWindow(QMainWindow):
             root.setProperty("frameless", not self.native_frame and not self.isMaximized())
             root.style().unpolish(root)
             root.style().polish(root)
+            self._fit_corners()
         super().changeEvent(ev)
+
+    def _fit_corners(self):
+        """Round the corners only while the window is neither maximized nor full screen."""
+        if self.corners is None:
+            return
+        rounded = not (self.isMaximized() or self.isFullScreen())
+        self.corners.setVisible(rounded)
+        if rounded:
+            self.corners.fit()
+
+    def resizeEvent(self, ev):
+        """Keep the rounded corners in place."""
+        super().resizeEvent(ev)
+        self._fit_corners()
+
+    def showEvent(self, ev):
+        """Fit the rounded corners once the window is shown."""
+        super().showEvent(ev)
+        self._fit_corners()
 
     def _edges(self, pos: QPoint, margin: int | None = None):
         """Return the window edges within margin of pos, for resizing."""
@@ -3151,8 +3610,8 @@ class MainWindow(QMainWindow):
         add("previews", "Afficher les aperçus", "F12", self.toggle_previews, "image", checkable=True)
         add("details", "Affichage détails", "Ctrl+1", lambda: self.set_mode(0), "list")
         add("icons", "Affichage vignettes", "Ctrl+2", lambda: self.set_mode(1), "grid")
-        add("zoomin", "Agrandir l'affichage", "Ctrl+=", lambda: V().set_level(V().level + 10))
-        add("zoomout", "Réduire l'affichage", "Ctrl+-", lambda: V().set_level(V().level - 10))
+        add("zoomin", "Agrandir l'affichage", "Ctrl+=", lambda: V().step_level(1))
+        add("zoomout", "Réduire l'affichage", "Ctrl+-", lambda: V().step_level(-1))
         add("bookmark", "Ajouter / retirer des favoris", "Ctrl+D", lambda: self.toggle_bookmark(V().current), "bookmark")
         add("terminal", "Ouvrir un terminal ici", "Ctrl+Alt+T", self.terminal, "terminal")
         add("props", "Propriétés", "Alt+Return", self.properties, "info")
@@ -4044,7 +4503,7 @@ class MainWindow(QMainWindow):
         """Toggle scroll diagnostics shown as toasts."""
         look.SCROLL_DEBUG["on"] = on
         look.SCROLL_DEBUG["hook"] = (lambda msg: self.view().toast(msg, 15000)) if on else None
-        self.toast("Diagnostic du défilement activé : faites défiler avec la molette" if on
+        self.toast("Diagnostic activé : faites défiler avec la molette ou changez d'affichage" if on
                    else "Diagnostic du défilement désactivé")
 
     def toggle_smooth_scroll(self, on):

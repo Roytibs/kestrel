@@ -153,7 +153,8 @@ print("Projets : dossiers =", v.proxy.data(idx.siblingAtColumn(5)), "fichiers ="
 assert v.proxy.data(idx.siblingAtColumn(5)) == "1"
 
 # ===== sélecteur d'affichage
-v.set_level(14); pump(0.2); assert v.stack.currentWidget() is v.listv, "liste"
+v.set_level(10); pump(0.2); assert v.stack.currentWidget() is v.tree and v.name_delegate.tree, "arbre"
+v.set_level(20); pump(0.2); assert v.stack.currentWidget() is v.listv and not v.name_delegate.tree, "liste"
 v.set_level(80); pump(0.2); assert v.stack.currentWidget() is v.grid and v.grid_delegate.thumb > 200
 v.set_level(0); pump(0.2); assert v.stack.currentWidget() is v.tree
 print("niveaux d'affichage OK")
@@ -315,9 +316,7 @@ md5 = _h.md5(_U.fromLocalFile(vid).toString(_U.FullyEncoded).encode()).hexdigest
 cached = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(tmp, ".cache")), "thumbnails", "large", md5 + ".png")
 print("cache freedesktop :", os.path.exists(cached))
 assert os.path.exists(cached)
-v = w.view(); v.navigate(os.path.join(tmp, "Images")); v.set_level(8); pump(0.5)
-assert v.tree.itemDelegateForColumn(0).row_h > 100
-v.set_level(0)
+v = w.view(); v.navigate(os.path.join(tmp, "Images")); v.set_level(0); pump(0.5)
 # ===== barre de défilement attrapée près du bord droit (fenêtre sans cadre)
 from PySide6.QtTest import QTest as _QT
 w.showNormal(); w.resize(900, 600); pump(0.3)

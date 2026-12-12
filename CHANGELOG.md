@@ -5,6 +5,34 @@ AppImages; their individual changes were not recorded. This history starts when 
 brought into a local repository.
 
 ## Unreleased
+- Rounded window corners (10 px) in frameless mode: the window is translucent and a
+  mouse-transparent overlay, masked to the four corners, clears outside the rounded outline
+  and draws the border arcs. Square again when maximized or full screen.
+- Rounded tabs: the tab bar is 32 px, bottom-aligned in the 38 px header, so the tabs' rounded
+  tops stand free and the selected tab joins the toolbar; the gap above still moves the window.
+- View levels as in File Pilot: Détails 0 %, Arbre 10 %, Liste 20 %, icons from 30 % (medium,
+  64 px) through 65 % (large, 160 px) to 100 % (XL, 256 px). The "details with previews" levels
+  (3–9 %) are gone.
+- Ctrl+wheel and Ctrl+= / Ctrl+- step 10 % from Détails to the first icons level (0, 10, 20,
+  30), then 5 % through the icon sizes (30–100 %).
+- New tree view (10 %): the details view with expandable folders. DirModel stays flat: expanding
+  a folder lists it and inserts its entries right below, one level deeper, and watches it.
+  Arrow click, Right/Left keys; leaving the tree view folds everything. tests/test_tree.py.
+- While filtering (typing in a folder, or a recursive search), the letters of each name that
+  match are drawn in the accent colour (underlined on a selected row), in every view and in the
+  search results.
+- View transitions run on their own frame clock, like smooth scrolling: a precise timer locked
+  to the refresh rate of the window's screen, the animation stepped by exact refresh periods,
+  and a steady cadence (every frame, or every 2nd or 3rd refresh when frames cost more) chosen
+  from the median frame cost. The hidden real view is frozen meanwhile, and only the item
+  content (not its empty cell) is scaled. The scroll diagnostic (Ctrl+Shift+F12) also reports
+  each animation's frame rate and pacing.
+- Details <-> tree is animated too: row contents slide sideways while the expand arrows fade in.
+- Every visible change of view level (mode, icon size) is animated
+  item by item over 300 ms (chained smoothly on quick Ctrl+wheel steps): each
+  visible file flies from its place in the old layout to its place in the new one, growing or
+  shrinking, its old look dissolving into the new; headers, columns and items only one layout
+  shows cross-fade behind. Done on an opaque overlay built from grabs of both views.
 - Holding the mouse's back/forward side button (or the middle button) and moving no longer
   drags the item clicked just before. Qt's item views start a drag when the mouse moves with
   any button held; the folder views now ignore moves unless the left button is held. It showed

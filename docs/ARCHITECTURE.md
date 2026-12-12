@@ -35,9 +35,13 @@ main()  ──► MainWindow
     `QLineEdit` with completion when clicked.
   - A `QStackedWidget` holds three views that share one selection model (`FastTree` details,
     list, grid), plus a tree for recursive search results.
-  - One *view level* from 0 to 100 drives everything: 0–2 details, 3–9 details with previews,
-    10–19 list, 20–100 thumbnails whose size grows with the level. It is set with Ctrl+wheel
-    or `ViewLevelPopup`.
+  - One *view level* from 0 to 100 drives everything, with File Pilot's stops: 0 details,
+    10 tree (the details view with expandable folders), 20 list, 30–100 icons whose size grows
+    with the level (64 px at 30, 160 at 65, 256 at 100). Ctrl+wheel steps 10 up to 30, then 5;
+    `ViewLevelPopup` offers the six stops and a slider.
+  - `ViewTransition` animates every visible level change: it grabs the view before and after,
+    and moves each visible item from its old rectangle to its new one on an opaque overlay,
+    driven by a precise timer locked to the screen's refresh rate at a steady cadence.
   - Bottom bar: filter field (typing anywhere in the view goes there), recursive toggle, toast,
     counters, mixed-sort toggle, zoom pill.
   - Recursive search runs `os.walk` in a thread and sends results in batches through
@@ -73,7 +77,9 @@ main()  ──► MainWindow
 ### `dirmodel.py` — the folder model
 
 - A flat `QAbstractTableModel` with 7 columns. Rows are the entries of one folder, and the
-  views use the invalid index as their root.
+  views use the invalid index as their root. For the tree view, `expand()` inserts a folder's
+  entries right below it with a greater `Entry.depth` (and watches that folder); the model
+  stays flat, so selection, rename and drag and drop work unchanged.
 - `setRootPath()` reads the folder with `os.scandir` on the GUI thread for up to 25 ms. If the
   folder isn't finished by then, a worker thread reads the rest and publishes batches every
   250 ms. `directoryLoaded` is emitted when the folder is complete. A generation counter

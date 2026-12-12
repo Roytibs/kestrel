@@ -93,6 +93,7 @@ To build a new AppImage from the current sources, see
 ```sh
 QT_QPA_PLATFORM=offscreen python3 tests/test_app.py       # whole application
 QT_QPA_PLATFORM=offscreen python3 tests/test_dirmodel.py  # folder model
+QT_QPA_PLATFORM=offscreen python3 tests/test_tree.py      # tree view, view levels
 ```
 
 The tests run headless in a temporary `HOME`. `test_app.py` uses fake `lsblk` and
@@ -114,7 +115,7 @@ src/kestrel/        the application (Python package)
   tags.py           extended-attribute tags
 recipe/             AppImage metadata (desktop file, AppStream, icon, entry point)
 tools/              AppImage repacking, icon rendering, screenshot scripts
-tests/test_app.py   headless smoke test
+tests/              headless tests (application, folder model, tree view)
 docs/               architecture, design decisions, status, build notes
 ```
 
