@@ -58,6 +58,11 @@ pip install .
 kestrel
 ```
 
+To get a menu entry for a source checkout, point a `.desktop` file at a small launcher that
+runs `python3 -m kestrel` with `PYTHONPATH` set to `src/`, and set
+`KESTREL_DESKTOP_ID` to the name of that `.desktop` file (without `.desktop`) so the task
+manager can match and pin the window.
+
 Useful flags: `--no-session` (don't restore or save tabs), `--version`, `--install` and
 `--uninstall` (desktop integration).
 

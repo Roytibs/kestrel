@@ -4,6 +4,11 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## Unreleased
+- `KESTREL_DESKTOP_ID` environment variable: the desktop entry the window declares (Wayland app
+  id, default `kestrel`). A launcher with its own `.desktop` file (e.g. a `kestrel-dev` entry
+  running the sources) sets it so Plasma can match and pin the window.
+
 ## 1.5.20 — 2026-12-12
 - New file model for the folder views (`dirmodel.py`), replacing Qt's `QFileSystemModel`.
   Folders are listed with `os.scandir`, sorted once with precomputed keys and shown in one go;

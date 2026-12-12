@@ -4173,7 +4173,9 @@ def main():
         # dessin des fenêtres par la carte graphique (moins de copies vers le compositeur)
         os.environ["QT_WIDGETS_RHI"] = "1"
         os.environ.setdefault("QT_WIDGETS_RHI_BACKEND", "opengl")
-    QApplication.setDesktopFileName("kestrel")
+    # The desktop entry the window belongs to (Wayland app id, used to pin it in the task
+    # manager). The kestrel-dev launcher sets KESTREL_DESKTOP_ID=kestrel-dev.
+    QApplication.setDesktopFileName(os.environ.get("KESTREL_DESKTOP_ID", "kestrel"))
     app = QApplication(sys.argv)
     empty_icons()
     icon_path = os.path.join(os.path.dirname(__file__), "kestrel.png")
