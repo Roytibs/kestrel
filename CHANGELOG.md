@@ -5,6 +5,10 @@ AppImages; their individual changes were not recorded. This history starts when 
 brought into a local repository.
 
 ## Unreleased
+- Holding the mouse's back/forward side button (or the middle button) and moving no longer
+  drags the item clicked just before. Qt's item views start a drag when the mouse moves with
+  any button held; the folder views now ignore moves unless the left button is held. It showed
+  when there was no previous folder, because going back otherwise reloads the view.
 - `KESTREL_DESKTOP_ID` environment variable: the desktop entry the window declares (Wayland app
   id, default `kestrel`). A launcher with its own `.desktop` file (e.g. a `kestrel-dev` entry
   running the sources) sets it so Plasma can match and pin the window.

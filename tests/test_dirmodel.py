@@ -85,6 +85,30 @@ check("dossier déposé dans lui-même refusé", m.dropMimeData(mdd, Qt.MoveActi
 idx = m.index(os.path.join(A, "deux.txt")); msgs = []
 m.renameFailed.connect(msgs.append)
 check("renommer vers un nom existant refusé", m.setData(idx, "sous-dossier") is False and msgs, msgs)
+# boutons latéraux / molette maintenus : seul le clic gauche peut démarrer un glisser-déposer
+from PySide6.QtTest import QTest as RealQTest
+from PySide6.QtCore import QPoint
+v.navigate(A); QTest.qWait(500)
+vp = v.tree.viewport(); drags = []
+for view in v.folder_views:
+    view.startDrag = lambda actions: drags.append(1)
+pt = v.tree.visualRect(v.proxy.index(0, 0, v.tree.rootIndex())).center() + QPoint(40, 0)
+for button, label in ((Qt.BackButton, "Précédent"), (Qt.ForwardButton, "Suivant"), (Qt.MiddleButton, "molette"),
+                      (Qt.LeftButton, "clic gauche")):
+    drags.clear()
+    v.history, v.hpos = [v.current], 0  # no previous/next folder: the case that used to drag
+    v._update_buttons()
+    RealQTest.mouseClick(vp, Qt.LeftButton, Qt.NoModifier, pt); QTest.qWait(50)
+    RealQTest.mousePress(vp, button, Qt.NoModifier, pt)
+    for dx in range(0, 120, 10):
+        RealQTest.mouseMove(vp, pt + QPoint(dx, dx // 2))
+    RealQTest.mouseRelease(vp, button, Qt.NoModifier, pt + QPoint(110, 55)); QTest.qWait(100)
+    want = button == Qt.LeftButton
+    check(f"{label} maintenu + déplacement → glisser-déposer {'démarré' if want else 'ignoré'}", bool(drags) == want)
+    w.active_pane.setCurrentIndex(0); v = w.view(); vp = v.tree.viewport()
+for view in v.folder_views:
+    view.__dict__.pop("startDrag", None)
+
 # gros dossier : chargement asynchrone par lots
 clock = QElapsedTimer(); loaded = []
 m.directoryLoaded.connect(lambda p: loaded.append((p, clock.elapsed())))

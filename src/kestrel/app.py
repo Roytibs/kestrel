@@ -1425,6 +1425,14 @@ class FolderView(QWidget):
         viewports = tuple(v.viewport() for v in views)
         if t == QEvent.FocusIn and (obj in views or obj is self.filter or obj is self.results):
             self.focused.emit()
+        if t == QEvent.MouseMove and obj in viewports:
+            held = ev.buttons()
+            if held != Qt.NoButton and not held & Qt.LeftButton:
+                # Qt's item views start a drag of the last clicked item when the mouse moves with
+                # *any* button held. Only the left button may select or drag: ignore moves while
+                # only back/forward/middle/right are held (e.g. holding the back side button when
+                # there is no previous folder used to drag the folder clicked just before).
+                return True
         if t == QEvent.MouseButtonPress and obj in viewports:
             self.focused.emit()
             b = ev.button()
