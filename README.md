@@ -8,7 +8,7 @@ interface is in French.
 
 ![Kestrel](docs/screenshots/kestrel.png)
 
-**Current version: 1.5.18.** See [CHANGELOG.md](CHANGELOG.md) and
+**Current version: 1.5.19.** See [CHANGELOG.md](CHANGELOG.md) and
 [docs/STATUS.md](docs/STATUS.md) for where the project stands.
 
 ## Features

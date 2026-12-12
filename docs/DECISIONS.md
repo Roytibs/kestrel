@@ -51,6 +51,12 @@ the code and its comments.
   and send results back with signals. Only the affected rows are repainted, debounced at
   50 ms.
 - **`sys.setswitchinterval(0.0005)`** so worker threads hand the GIL back to the UI more often.
+- **Cached sort keys** (1.5.19). `FolderProxy.lessThan` is called from C++ once per
+  comparison — about 94,000 times while a 5,000-file folder loads, because `QFileSystemModel`
+  re-sorts after each batch and the proxy re-sorts with it. Each file's sort data is computed
+  once (`_sort_info`) and cached by node id; the cache is dropped before rows are inserted or
+  removed, on reset, and for rows whose data changed (rename, refresh), because node ids can be
+  reused. Folder-size and count columns still read the live stats cache.
 - **Row pixmap cache at fractional scaling.** At 125/150 % Qt repaints the whole viewport while
   scrolling, so each row is rendered once and blitted afterwards.
 - **Custom smooth scrolling.** A spring model with frame-accurate timers, tuned with the

@@ -1,6 +1,6 @@
 # Project status — December 2026
 
-**Version 1.5.18.** Installed and used by its author as an AppImage.
+**Version 1.5.19.** Installed and used by its author as an AppImage.
 
 ## History
 
@@ -40,11 +40,6 @@ headless smoke test (`tests/test_app.py`) covers:
     temporary folder in the test.
 
 ### Behaviour
-- **Window buttons misplaced at startup when the split view is restored.** `place_controls()`
-  tests `isVisible()`, which is always false before the window is shown. On startup the
-  minimise/maximise/close buttons therefore land in the left pane's header instead of the
-  top-right corner. They move to the right place after any later split or inspector toggle.
-  Fix: use `isVisibleTo(self)` (or `not isHidden()`) in `place_controls()`.
 - In split view, closing the last tab of the **left** pane does nothing. The right pane
   closes the split in the same situation. A possible improvement: move the right pane's tabs
   to the left and close the split.
@@ -58,6 +53,17 @@ headless smoke test (`tests/test_app.py`) covers:
   Kestrel window would be read incorrectly.
 
 ### Possible UI freezes
+- **Large folders freeze the UI while they load** (~595 ms for `/usr/lib`, 5,000 entries;
+  ~700 ms for `/usr/bin`, measured headless). Most of it is Qt's `QFileSystemModel`: a minimal
+  Qt program without any Kestrel code freezes ~320 ms on `/usr/lib` and ~1 s on `/usr/bin`,
+  while listing `/usr/lib` from Python takes ~9 ms. Dolphin does not have the problem because
+  it uses KIO, which loads in the background. Rewriting in another language would not change
+  this, since the same Qt component would be used. The planned fix is a custom file model
+  (folder listed in a worker thread, sorted once, inserted in one go) — work in progress on a
+  separate branch.
+- Each folder change costs a fixed ~50–80 ms even for tiny folders (rows are painted about
+  four times while the view settles, and the proxy's data cache is cleared on every model
+  signal).
 - Deleting permanently (`shutil.rmtree`) and moving to the trash run on the UI thread.
 - Building the context menu calls `kdeconnect-cli` (timeout 1.5 s).
 - The "Go to" search runs on the UI thread. It is fast in practice, but has no upper bound.

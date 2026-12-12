@@ -117,9 +117,44 @@ class FolderProxy(QSortFilterProxyModel):
         self.mixed = False  # False = dossiers d'abord
         self.setDynamicSortFilter(True)
         self._cache: dict = {}
+        # Per-node sort data, keyed by the source node's internalId (see _sort_info).
+        self._sort_nodes: dict = {}
+        self._fuzzy: dict = {}
+        self._asc = True
         for sig in (self.layoutChanged, self.modelReset, self.rowsInserted, self.rowsRemoved,
                     self.rowsMoved, self.dataChanged, self.layoutAboutToBeChanged):
             sig.connect(self.clear_cache)
+
+    def setSourceModel(self, model):
+        """Attach the file model and keep the sort-data cache in step with it."""
+        super().setSourceModel(model)
+        # Node ids can be reused once a node is deleted, and a rename or a refresh changes a
+        # node's data in place: drop cached sort data before any such change is applied.
+        model.rowsAboutToBeInserted.connect(self.clear_sort_cache)
+        model.rowsAboutToBeRemoved.connect(self.clear_sort_cache)
+        model.modelAboutToBeReset.connect(self.clear_sort_cache)
+        model.dataChanged.connect(self._source_data_changed)
+
+    def clear_sort_cache(self, *args):
+        """Forget the cached per-file sort data."""
+        self._sort_nodes.clear()
+        self._fuzzy.clear()
+
+    def _source_data_changed(self, top_left, bottom_right, roles=()):
+        """Forget the sort data of the rows whose data changed in the file model."""
+        nodes = self._sort_nodes
+        parent = top_left.parent()
+        src = self.sourceModel()
+        for row in range(top_left.row(), bottom_right.row() + 1):
+            iid = src.index(row, 0, parent).internalId()
+            nodes.pop(iid, None)
+            self._fuzzy.pop(iid, None)
+
+    def sort(self, column, order=Qt.AscendingOrder):
+        """Sort, remembering the order so lessThan doesn't have to query it on every comparison."""
+        self._asc = order == Qt.AscendingOrder
+        self._fuzzy.clear()
+        super().sort(column, order)
 
     def clear_cache(self, *args):
         """Drop all cached data and paths."""
@@ -129,12 +164,14 @@ class FolderProxy(QSortFilterProxyModel):
         """Set the directory whose direct children are filtered."""
         self.root_path = path
         self._cache.clear()
+        self.clear_sort_cache()
         self.invalidateFilter()
 
     def set_pattern(self, text: str):
         """Set the fuzzy filter pattern and re-filter."""
         self.pattern = text.strip().lower()
         self._cache.clear()
+        self._fuzzy.clear()
         self.invalidateFilter()
 
     def path_of(self, index) -> str:
@@ -240,49 +277,92 @@ class FolderProxy(QSortFilterProxyModel):
             return True
         return fuzzy_score(self.pattern, src.fileName(idx)) >= 0
 
+    def _sort_info(self, index):
+        """Return cached sort data for a source index: [is_dir, natural key, path, index, extras].
+
+        lessThan runs tens of thousands of times when a large folder loads (once per
+        comparison, from C++), so everything it needs is computed once per file here.
+        """
+        iid = index.internalId()
+        e = self._sort_nodes.get(iid)
+        if e is None:
+            src = self.sourceModel()
+            i0 = index.siblingAtColumn(0)
+            e = self._sort_nodes[iid] = [src.isDir(i0), natural_key(src.fileName(i0)), None, i0, {}]
+        return e
+
+    def _sort_value(self, e, col):
+        """Return the value compared for column col (size, type, dates), computed once per file."""
+        extras = e[4]
+        v = extras.get(col)
+        if v is None:
+            src, i0 = self.sourceModel(), e[3]
+            if col == 1:
+                v = src.size(i0)
+            elif col == 2:
+                v = src.type(i0).casefold()
+            elif col == 3:
+                dt = src.lastModified(i0)
+                v = dt.toMSecsSinceEpoch() if dt.isValid() else -1
+            else:
+                dt = src.fileInfo(i0).birthTime()
+                v = dt.toMSecsSinceEpoch() if dt.isValid() else -1
+            extras[col] = v
+        return v
+
+    def _path(self, e):
+        """Return the file path of a sort-data entry (computed on first use)."""
+        if e[2] is None:
+            e[2] = self.sourceModel().filePath(e[3])
+        return e[2]
+
+    def _fuzzy_score(self, index, e):
+        """Return the cached fuzzy-filter score of a file for the current pattern."""
+        iid = index.internalId()
+        sc = self._fuzzy.get(iid)
+        if sc is None:
+            sc = self._fuzzy[iid] = fuzzy_score(self.pattern, self.sourceModel().fileName(e[3]))
+        return sc
+
     def lessThan(self, left, right):
         """Compare rows: folders first, then fuzzy score, then the sort column, then natural name order."""
-        src = self.sourceModel()
-        col = left.column()
-        left, right = left.siblingAtColumn(0), right.siblingAtColumn(0)
-        ld, rd = src.isDir(left), src.isDir(right)
-        asc = self.sortOrder() == Qt.AscendingOrder
+        a, b = self._sort_info(left), self._sort_info(right)
+        ld, rd = a[0], b[0]
+        asc = self._asc
         if ld != rd and not self.mixed:
             return ld if asc else rd
-        if self.pattern and col == 0:
-            ls = fuzzy_score(self.pattern, src.fileName(left))
-            rs = fuzzy_score(self.pattern, src.fileName(right))
-            if ls != rs:
-                return (ls > rs) if asc else (ls < rs)
-        cache = services()["stats"].cache
-        if col == 1:
-            if ld and rd:
-                sa, sb = cache.get(src.filePath(left)), cache.get(src.filePath(right))
-                a, b = (sa[2] if sa else -1), (sb[2] if sb else -1)
+        col = left.column()
+        if col == 0:
+            if self.pattern:
+                ls, rs = self._fuzzy_score(left, a), self._fuzzy_score(right, b)
+                if ls != rs:
+                    return (ls > rs) if asc else (ls < rs)
+        elif col == 1:
+            cache = services()["stats"].cache
+            if ld:
+                st = cache.get(self._path(a))
+                x = st[2] if st else -1
             else:
-                a = (cache.get(src.filePath(left)) or (0, 0, -1))[2] if ld else src.size(left)
-                b = (cache.get(src.filePath(right)) or (0, 0, -1))[2] if rd else src.size(right)
-            if a != b:
-                return a < b
-        elif col == 3:
-            a, b = src.lastModified(left), src.lastModified(right)
-            if a != b:
-                return a < b
-        elif col == 4:
-            a, b = src.fileInfo(left).birthTime(), src.fileInfo(right).birthTime()
-            if a != b:
-                return a < b
+                x = self._sort_value(a, 1)
+            if rd:
+                st = cache.get(self._path(b))
+                y = st[2] if st else -1
+            else:
+                y = self._sort_value(b, 1)
+            if x != y:
+                return x < y
         elif col in (5, 6):
             k = 0 if col == 5 else 1
-            sa, sb = cache.get(src.filePath(left)), cache.get(src.filePath(right))
-            a, b = (sa[k] if sa else -1), (sb[k] if sb else -1)
-            if a != b:
-                return a < b
-        elif col == 2:
-            a, b = src.type(left), src.type(right)
-            if a != b:
-                return a.casefold() < b.casefold()
-        return natural_key(src.fileName(left)) < natural_key(src.fileName(right))
+            cache = services()["stats"].cache
+            sa, sb = cache.get(self._path(a)), cache.get(self._path(b))
+            x, y = (sa[k] if sa else -1), (sb[k] if sb else -1)
+            if x != y:
+                return x < y
+        else:
+            x, y = self._sort_value(a, col), self._sort_value(b, col)
+            if x != y:
+                return x < y
+        return a[1] < b[1]
 
 
 # --------------------------------------------------------------------------
@@ -2906,9 +2986,11 @@ class MainWindow(QMainWindow):
         """Put the window buttons in the top-right header (inspector, right pane or main pane)."""
         if self.native_frame:
             return
-        if self.preview.isVisible() and self.inspector_pos == "right":
+        # isVisibleTo(self), not isVisible(): before the window is first shown every child
+        # reports isVisible() == False, which put the buttons in the wrong header at startup.
+        if self.preview.isVisibleTo(self) and self.inspector_pos == "right":
             target = self.preview.right_slot
-        elif self.panes[1].isVisible() and self.panes_split.orientation() == Qt.Horizontal:
+        elif self.panes[1].isVisibleTo(self) and self.panes_split.orientation() == Qt.Horizontal:
             target = self.panes[1].right_slot
         else:
             target = self.panes[0].right_slot

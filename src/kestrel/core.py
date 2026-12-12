@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QVBoxLayout)
 
 APP_NAME = "Kestrel"
-APP_VERSION = "1.5.18"
+APP_VERSION = "1.5.19"
 HOME = os.path.expanduser("~")
 
 # --------------------------------------------------------------------------

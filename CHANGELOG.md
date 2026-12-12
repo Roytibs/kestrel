@@ -4,6 +4,14 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## 1.5.19 — 2026-12-12
+- Faster opening of large folders. The folder sort is no longer recomputed on every comparison:
+  the per-file sort data (folder flag, natural-sort key, size, dates, type) is computed once
+  and cached. Opening `/usr/lib` (5,000 entries) blocks the UI for ~595 ms instead of ~830 ms.
+  The sort order is unchanged (checked on 96 column / order / mixed / filter combinations).
+- Fixed the window buttons being placed in the wrong header at startup when the split view or
+  the inspector was restored from the previous session.
+
 ## 1.5.18 — 2026-12-06
 - New application icon: the folder was redrawn taller (front panel 122 → 142 px on a 256 px
   canvas, back panel and paper raised) so it no longer looks squashed. Same colors, band and bolt.
