@@ -4,6 +4,27 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## 1.5.20 — 2026-12-12
+- New file model for the folder views (`dirmodel.py`), replacing Qt's `QFileSystemModel`.
+  Folders are listed with `os.scandir`, sorted once with precomputed keys and shown in one go;
+  folders that take more than 25 ms to read are finished in a background thread and shown in
+  batches. UI freeze when opening a folder (measured headless):
+
+  | Folder | 1.5.18 | 1.5.20 |
+  |---|---|---|
+  | `/usr/lib` (5,033 entries) | 830 ms | ~90 ms |
+  | `/usr/bin` (3,503 entries) | 850 ms | ~75 ms |
+  | `/etc` (209 entries) | ~55 ms | ~35 ms |
+  | 60,000 files | 5.4 s (9 s busy) | 0.55 s longest freeze, 0.1 s before rows appear |
+- Dragging files onto a folder or into another view now copies or moves them in the background
+  with the progress dialog (it used to block the window while `QFileSystemModel` copied).
+- Rename errors (name taken, invalid name, permission) are shown in the bottom bar.
+- Sorting by type in mixed mode: folders now sort under "Dossier", the text shown in the Type
+  column (they used to sort under the untranslated "Folder").
+- Tests: `tests/test_dirmodel.py` (live updates, drag and drop, hidden files, huge folders);
+  `KESTREL_INDEX_ROOTS` lets the tests keep the "Go to" index away from the host's drives, so
+  `tests/test_app.py` now passes on any machine.
+
 ## 1.5.19 — 2026-12-12
 - Faster opening of large folders. The folder sort is no longer recomputed on every comparison:
   the per-file sort data (folder flag, natural-sort key, size, dates, type) is computed once

@@ -51,7 +51,19 @@ the code and its comments.
   and send results back with signals. Only the affected rows are repainted, debounced at
   50 ms.
 - **`sys.setswitchinterval(0.0005)`** so worker threads hand the GIL back to the UI more often.
-- **Cached sort keys** (1.5.19). `FolderProxy.lessThan` is called from C++ once per
+- **Own file model instead of `QFileSystemModel`** (1.5.20). Measured: a minimal Qt program
+  freezes ~320 ms opening `/usr/lib` and ~1 s on `/usr/bin` with `QFileSystemModel`, while
+  `os.scandir` + `stat` lists `/usr/lib` in ~9 ms. `QFileSystemModel` inserts entries in batches
+  on the GUI thread and re-sorts after each one. Dolphin avoids this with KIO. `DirModel` is
+  flat (one folder), reads small folders directly (25 ms budget) and big ones in a thread, sorts
+  once with Python's `sorted()` on precomputed keys, and patches rows from a background re-scan
+  when the folder changes. Rewriting Kestrel in Rust was considered and rejected: the bottleneck
+  was this Qt component, not Python, and a Rust version would have used the same component.
+- **Sorting lives in the model, not the proxy** (1.5.20). `FolderProxy.sort()` forwards to
+  `DirModel.sort_entries()`, so the proxy never sorts and only filters. A Python `lessThan`
+  is called from C++ once per comparison (~94,000 calls for 5,000 files); one `sorted()` call
+  is a few milliseconds.
+- **Cached sort keys** (1.5.19, superseded by 1.5.20). `FolderProxy.lessThan` is called from C++ once per
   comparison — about 94,000 times while a 5,000-file folder loads, because `QFileSystemModel`
   re-sorts after each batch and the proxy re-sorts with it. Each file's sort data is computed
   once (`_sort_info`) and cached by node id; the cache is dropped before rows are inserted or

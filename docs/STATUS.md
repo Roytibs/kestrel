@@ -1,6 +1,6 @@
 # Project status — December 2026
 
-**Version 1.5.19.** Installed and used by its author as an AppImage.
+**Version 1.5.20.** Installed and used by its author as an AppImage.
 
 ## History
 
@@ -33,11 +33,11 @@ headless smoke test (`tests/test_app.py`) covers:
 ## Known issues
 
 ### Tests
-- **`tests/test_app.py` is not isolated from the host.** The "Go to" index also scans
-  `/media`, `/mnt` and `/run/media`. On a machine with real drives mounted there, the
-  `Aller à 'rapport'` assertion fails because real folders rank above the test file.
-  - Fix: make the index roots configurable (or derive them from `HOME`) and point them at the
-    temporary folder in the test.
+- `QTest.qWait` keeps the Python GIL while it waits, so worker threads barely run during it
+  (about 100× slower than under the real event loop). Tests that wait for background work must
+  use a wait that releases the GIL (see `tests/test_dirmodel.py`).
+- Folders of tens of thousands of entries still freeze the UI for up to ~0.5 s while the last
+  batch is merged and re-sorted.
 
 ### Behaviour
 - In split view, closing the last tab of the **left** pane does nothing. The right pane
@@ -53,15 +53,7 @@ headless smoke test (`tests/test_app.py`) covers:
   Kestrel window would be read incorrectly.
 
 ### Possible UI freezes
-- **Large folders freeze the UI while they load** (~595 ms for `/usr/lib`, 5,000 entries;
-  ~700 ms for `/usr/bin`, measured headless). Most of it is Qt's `QFileSystemModel`: a minimal
-  Qt program without any Kestrel code freezes ~320 ms on `/usr/lib` and ~1 s on `/usr/bin`,
-  while listing `/usr/lib` from Python takes ~9 ms. Dolphin does not have the problem because
-  it uses KIO, which loads in the background. Rewriting in another language would not change
-  this, since the same Qt component would be used. The planned fix is a custom file model
-  (folder listed in a worker thread, sorted once, inserted in one go) — work in progress on a
-  separate branch.
-- Each folder change costs a fixed ~50–80 ms even for tiny folders (rows are painted about
+- Each folder change costs a fixed ~35–45 ms even for tiny folders (rows are painted about
   four times while the view settles, and the proxy's data cache is cleared on every model
   signal).
 - Deleting permanently (`shutil.rmtree`) and moving to the trash run on the UI thread.

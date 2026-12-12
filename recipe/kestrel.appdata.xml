@@ -11,6 +11,6 @@
   </description>
   <launchable type="desktop-id">kestrel.desktop</launchable>
   <provides><binary>kestrel</binary></provides>
-  <releases><release version="1.5.19" date="2026-12-12"/></releases>
+  <releases><release version="1.5.20" date="2026-12-12"/></releases>
   <content_rating type="oars-1.1"/>
 </component>

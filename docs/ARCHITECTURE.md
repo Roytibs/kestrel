@@ -21,10 +21,12 @@ main()  ──► MainWindow
 ### `app.py` — window and views (~4,200 lines)
 
 - **Model layer.**
-  - `FSModel` is a `QFileSystemModel` with three extra columns: Created, Folders and Files.
-  - `FolderProxy` (`QSortFilterProxyModel`) filters only the folder being shown, with fuzzy
-    matching. It sorts naturally, folders first or mixed. It caches `data()` per
-    (row, column, role, id), up to 60k entries, and clears the cache on any model signal.
+  - `DirModel` (in `dirmodel.py`, see below) lists the current folder; each `FolderView` has
+    its own.
+  - `FolderProxy` (`QSortFilterProxyModel`) filters the folder with fuzzy matching and provides
+    icons, sizes, dates and counts. It doesn't sort itself: `sort()` forwards to
+    `DirModel.sort_entries()`. It caches `data()` per (row, column, role, id), up to 60k
+    entries, and clears the cache on any model signal.
   - Folder sizes and counts come from the background `StatsService` (in `look.py`). `…` means
     pending, `+` means partial.
 - **`FolderView`: one tab.**
@@ -67,6 +69,26 @@ main()  ──► MainWindow
   - Calls `sys.setswitchinterval(0.0005)` so background threads yield to the UI more often.
   - Turns on GPU rendering (`QT_WIDGETS_RHI`) if the setting is enabled, and loads Qt's own
     translations.
+
+### `dirmodel.py` — the folder model
+
+- A flat `QAbstractTableModel` with 7 columns. Rows are the entries of one folder, and the
+  views use the invalid index as their root.
+- `setRootPath()` reads the folder with `os.scandir` on the GUI thread for up to 25 ms. If the
+  folder isn't finished by then, a worker thread reads the rest and publishes batches every
+  250 ms. `directoryLoaded` is emitted when the folder is complete. A generation counter
+  discards results from a folder the user has already left.
+- Sorting: `sort_entries(column, ascending, mixed, scorer)` sorts with Python's `sorted()` on
+  keys (folder group, fuzzy score, column value, natural name). Persistent indexes (selection,
+  current item) are moved with the rows.
+- Watching: a `QFileSystemWatcher` on the folder triggers a background re-scan (200 ms
+  debounce). Only the rows that were removed, added or changed are updated.
+- Rename through `setData()` (errors through `renameFailed`). Drag and drop through `mimeData()`
+  and `dropMimeData()`; drops go to `drop_handler`, which `FolderView` connects to
+  `MainWindow.run_op` (background copy or move).
+- It keeps the QFileSystemModel calls Kestrel uses: `index(path)`, `filePath`, `fileName`,
+  `isDir`, `size`, `lastModified`, `fileInfo`, `type`, `setFilter` (hidden files),
+  `directoryLoaded`.
 
 ### `look.py` — look and feel
 

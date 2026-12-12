@@ -41,6 +41,7 @@ from .core import (APP_NAME, APP_VERSION, HOME, BatchRenameDialog, FileIndex,
                    human_size, install, is_installed, natural_key,
                    open_terminal, pretty_path, uninstall, unique_dest)
 from . import look
+from .dirmodel import DirModel
 from .inspector import Inspector
 from .properties import AppChooser, PropertiesDialog, open_files, set_default_app
 from . import archive, devices, tags
@@ -95,14 +96,6 @@ def vsep() -> QFrame:
 # --------------------------------------------------------------------------
 # Modèle filtré / trié (dossiers d'abord, tri naturel) + icônes et tailles
 # --------------------------------------------------------------------------
-class FSModel(QFileSystemModel):
-    """File model with three extra columns: Created, Folders, Files."""
-
-    def columnCount(self, parent=QModelIndex()):
-        """Return 7: the 4 standard QFileSystemModel columns plus Created, Folders, Files."""
-        return 7
-
-
 class FolderProxy(QSortFilterProxyModel):
     """Sort/filter proxy for a folder view: folders first (optional), natural sort,
     fuzzy name filter, folder sizes/counts from the stats service, and a per-role data cache."""
@@ -117,44 +110,20 @@ class FolderProxy(QSortFilterProxyModel):
         self.mixed = False  # False = dossiers d'abord
         self.setDynamicSortFilter(True)
         self._cache: dict = {}
-        # Per-node sort data, keyed by the source node's internalId (see _sort_info).
-        self._sort_nodes: dict = {}
-        self._fuzzy: dict = {}
         self._asc = True
+        self._sort_column = 0
         for sig in (self.layoutChanged, self.modelReset, self.rowsInserted, self.rowsRemoved,
                     self.rowsMoved, self.dataChanged, self.layoutAboutToBeChanged):
             sig.connect(self.clear_cache)
 
-    def setSourceModel(self, model):
-        """Attach the file model and keep the sort-data cache in step with it."""
-        super().setSourceModel(model)
-        # Node ids can be reused once a node is deleted, and a rename or a refresh changes a
-        # node's data in place: drop cached sort data before any such change is applied.
-        model.rowsAboutToBeInserted.connect(self.clear_sort_cache)
-        model.rowsAboutToBeRemoved.connect(self.clear_sort_cache)
-        model.modelAboutToBeReset.connect(self.clear_sort_cache)
-        model.dataChanged.connect(self._source_data_changed)
-
-    def clear_sort_cache(self, *args):
-        """Forget the cached per-file sort data."""
-        self._sort_nodes.clear()
-        self._fuzzy.clear()
-
-    def _source_data_changed(self, top_left, bottom_right, roles=()):
-        """Forget the sort data of the rows whose data changed in the file model."""
-        nodes = self._sort_nodes
-        parent = top_left.parent()
-        src = self.sourceModel()
-        for row in range(top_left.row(), bottom_right.row() + 1):
-            iid = src.index(row, 0, parent).internalId()
-            nodes.pop(iid, None)
-            self._fuzzy.pop(iid, None)
-
     def sort(self, column, order=Qt.AscendingOrder):
-        """Sort, remembering the order so lessThan doesn't have to query it on every comparison."""
+        """Sort by forwarding to the file model (DirModel sorts in one pass with precomputed
+        keys); the proxy itself never sorts, it only filters and keeps the model's order."""
         self._asc = order == Qt.AscendingOrder
-        self._fuzzy.clear()
-        super().sort(column, order)
+        self._sort_column = column
+        pattern = self.pattern
+        scorer = (lambda name: fuzzy_score(pattern, name)) if pattern and column == 0 else None
+        self.sourceModel().sort_entries(column, self._asc, self.mixed, scorer)
 
     def clear_cache(self, *args):
         """Drop all cached data and paths."""
@@ -164,14 +133,12 @@ class FolderProxy(QSortFilterProxyModel):
         """Set the directory whose direct children are filtered."""
         self.root_path = path
         self._cache.clear()
-        self.clear_sort_cache()
         self.invalidateFilter()
 
     def set_pattern(self, text: str):
         """Set the fuzzy filter pattern and re-filter."""
         self.pattern = text.strip().lower()
         self._cache.clear()
-        self._fuzzy.clear()
         self.invalidateFilter()
 
     def path_of(self, index) -> str:
@@ -267,6 +234,8 @@ class FolderProxy(QSortFilterProxyModel):
 
     def filterAcceptsRow(self, row, parent):
         """Accept rows of the root folder matching the pattern (and folder visibility)."""
+        if not self.pattern and not self.hide_dirs:  # nothing to filter: the common case
+            return True
         src = self.sourceModel()
         if src.filePath(parent) != self.root_path:
             return True
@@ -276,93 +245,6 @@ class FolderProxy(QSortFilterProxyModel):
         if not self.pattern:
             return True
         return fuzzy_score(self.pattern, src.fileName(idx)) >= 0
-
-    def _sort_info(self, index):
-        """Return cached sort data for a source index: [is_dir, natural key, path, index, extras].
-
-        lessThan runs tens of thousands of times when a large folder loads (once per
-        comparison, from C++), so everything it needs is computed once per file here.
-        """
-        iid = index.internalId()
-        e = self._sort_nodes.get(iid)
-        if e is None:
-            src = self.sourceModel()
-            i0 = index.siblingAtColumn(0)
-            e = self._sort_nodes[iid] = [src.isDir(i0), natural_key(src.fileName(i0)), None, i0, {}]
-        return e
-
-    def _sort_value(self, e, col):
-        """Return the value compared for column col (size, type, dates), computed once per file."""
-        extras = e[4]
-        v = extras.get(col)
-        if v is None:
-            src, i0 = self.sourceModel(), e[3]
-            if col == 1:
-                v = src.size(i0)
-            elif col == 2:
-                v = src.type(i0).casefold()
-            elif col == 3:
-                dt = src.lastModified(i0)
-                v = dt.toMSecsSinceEpoch() if dt.isValid() else -1
-            else:
-                dt = src.fileInfo(i0).birthTime()
-                v = dt.toMSecsSinceEpoch() if dt.isValid() else -1
-            extras[col] = v
-        return v
-
-    def _path(self, e):
-        """Return the file path of a sort-data entry (computed on first use)."""
-        if e[2] is None:
-            e[2] = self.sourceModel().filePath(e[3])
-        return e[2]
-
-    def _fuzzy_score(self, index, e):
-        """Return the cached fuzzy-filter score of a file for the current pattern."""
-        iid = index.internalId()
-        sc = self._fuzzy.get(iid)
-        if sc is None:
-            sc = self._fuzzy[iid] = fuzzy_score(self.pattern, self.sourceModel().fileName(e[3]))
-        return sc
-
-    def lessThan(self, left, right):
-        """Compare rows: folders first, then fuzzy score, then the sort column, then natural name order."""
-        a, b = self._sort_info(left), self._sort_info(right)
-        ld, rd = a[0], b[0]
-        asc = self._asc
-        if ld != rd and not self.mixed:
-            return ld if asc else rd
-        col = left.column()
-        if col == 0:
-            if self.pattern:
-                ls, rs = self._fuzzy_score(left, a), self._fuzzy_score(right, b)
-                if ls != rs:
-                    return (ls > rs) if asc else (ls < rs)
-        elif col == 1:
-            cache = services()["stats"].cache
-            if ld:
-                st = cache.get(self._path(a))
-                x = st[2] if st else -1
-            else:
-                x = self._sort_value(a, 1)
-            if rd:
-                st = cache.get(self._path(b))
-                y = st[2] if st else -1
-            else:
-                y = self._sort_value(b, 1)
-            if x != y:
-                return x < y
-        elif col in (5, 6):
-            k = 0 if col == 5 else 1
-            cache = services()["stats"].cache
-            sa, sb = cache.get(self._path(a)), cache.get(self._path(b))
-            x, y = (sa[k] if sa else -1), (sb[k] if sb else -1)
-            if x != y:
-                return x < y
-        else:
-            x, y = self._sort_value(a, col), self._sort_value(b, col)
-            if x != y:
-                return x < y
-        return a[1] < b[1]
 
 
 # --------------------------------------------------------------------------
@@ -777,6 +659,7 @@ class FolderView(QWidget):
     bookmarkRequested = Signal(str)
     lockChanged = Signal(bool)
     contextRequested = Signal(object, object)
+    dropRequested = Signal(str, list, str)  # op ("copy"/"move"), paths, destination folder
 
     COL_ORDER = (0, 2, 4, 3, 5, 6, 1)        # Nom, Type, Créé, Modifié, Dossiers, Fichiers, Taille
     COL_WIDTH = {1: 90, 2: 140, 3: 128, 4: 128, 5: 70, 6: 70}
@@ -802,10 +685,10 @@ class FolderView(QWidget):
         self.level = settings.value("viewLevel", 50 if settings.value("viewMode", 0, int) else 0, int)
         self.user_hidden = {int(c) for c in (settings.value("hiddenCols", [], list) or [])}
 
-        self.model = FSModel(self)
-        self.model.setIconProvider(empty_icons())
-        self.model.setReadOnly(False)
-        self.model.setRootPath("/")
+        self.model = DirModel(self)
+        self.model.stats_get = lambda p: services()["stats"].cache.get(p)
+        self.model.drop_handler = lambda op, paths, dst: self.dropRequested.emit(op, paths, dst)
+        self.model.renameFailed.connect(lambda msg: self.toast(msg, 5000))
         self.apply_hidden(settings.value("showHidden", False, bool))
         self.proxy = FolderProxy(self)
         self.proxy.setSourceModel(self.model)
@@ -1399,10 +1282,13 @@ class FolderView(QWidget):
         """Recount folders and files and update the filter placeholder."""
         root = self.view().rootIndex()
         n = self.proxy.rowCount(root)
-        dirs = 0
-        for r in range(n):
-            if self.model.isDir(self.proxy.mapToSource(self.proxy.index(r, 0, root))):
-                dirs += 1
+        if n == self.model.rowCount():  # nothing filtered out: count from the model directly
+            dirs = self.model.dir_count()
+        else:
+            dirs = 0
+            for r in range(n):
+                if self.model.isDir(self.proxy.mapToSource(self.proxy.index(r, 0, root))):
+                    dirs += 1
         self._totals = (dirs, n - dirs)
         if not self.filter.text():
             self.filter.setPlaceholderText(f"Filtrer {n} élément{'s' if n > 1 else ''}…")
@@ -1832,6 +1718,7 @@ class Pane(QWidget):
         v.bookmarkRequested.connect(self.win.toggle_bookmark)
         v.lockChanged.connect(lambda on, v=v: self._lock_changed(v, on))
         v.contextRequested.connect(lambda view, pos, v=v: self.win.context_menu(v, view, pos))
+        v.dropRequested.connect(self.win.run_op)
         v.set_bookmarked(v.current in self.win.bookmarks)
         if focus:
             self.bar.setCurrentIndex(i)
@@ -2878,6 +2765,8 @@ class MainWindow(QMainWindow):
                 QStandardPaths.writableLocation(QStandardPaths.DownloadLocation),
             ) if p and os.path.isdir(p) and p != HOME]
         roots = [HOME] + [m for m in ("/media", "/mnt", "/run/media") if os.path.isdir(m)]
+        if os.environ.get("KESTREL_INDEX_ROOTS"):  # override (tests): os.pathsep-separated folders
+            roots = [r for r in os.environ["KESTREL_INDEX_ROOTS"].split(os.pathsep) if os.path.isdir(r)]
         self.index = FileIndex(roots)
         self.active_pane: Pane | None = None
         self._workers = []

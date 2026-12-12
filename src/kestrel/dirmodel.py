@@ -1,0 +1,640 @@
+"""Kestrel — fast flat model of one folder, replacing QFileSystemModel for the folder views.
+
+QFileSystemModel freezes the UI for 0.3–1 s when it loads a folder with thousands of entries:
+it inserts the entries in batches on the GUI thread and re-sorts after each batch, and the
+proxy re-sorts with it. This model lists the folder with ``os.scandir`` (about 10 ms for 5,000
+entries), sorts it once with precomputed keys, and publishes everything in one go.
+
+- Small folders are read directly on the GUI thread. If a listing takes longer than
+  ``SYNC_BUDGET`` seconds (a huge folder or a slow disk), the rest is read in a worker thread
+  and the rows are published in batches.
+- Sorting happens here, not in the proxy: ``FolderProxy.sort`` forwards to ``sort_entries``.
+- The folder is watched (``QFileSystemWatcher``). A change triggers a background re-scan, and
+  only the rows that were added, removed or changed are updated, so selections survive.
+- Rename (editing) and drag-and-drop are handled here. Drops are forwarded to
+  ``drop_handler(op, paths, dst)``, which runs the copy or move in the background.
+
+The model is flat: its rows are the entries of the current folder and the views use the
+invalid index as their root. It keeps the parts of the QFileSystemModel API that Kestrel uses
+(``setRootPath``, ``index(path)``, ``filePath``, ``fileName``, ``isDir``, ``size``,
+``lastModified``, ``fileInfo``, ``type``, ``setFilter``, ``directoryLoaded``).
+"""
+from __future__ import annotations
+
+import os
+import stat as _stat
+import threading
+import time
+
+from PySide6.QtCore import (QAbstractTableModel, QDateTime, QDir, QFileInfo, QFileSystemWatcher,
+                            QMimeData, QMimeDatabase, QModelIndex, Qt, QTimer, QUrl, Signal)
+
+from .core import natural_key
+
+SYNC_BUDGET = 0.025      # seconds of listing allowed on the GUI thread before going async
+BATCH_INTERVAL = 0.25    # seconds between published batches while a big folder loads
+RESCAN_DELAY = 200       # ms to wait after a change notification before re-scanning
+COLUMNS = 7              # Name, Size, Type, Modified, Created, Folders, Files
+
+_MIME = QMimeDatabase()
+
+# Item flags, combined once: flags() is called for every row when the current item changes,
+# and combining Qt flag enums in Python is slow.
+_F_ITEM = Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled
+_F_NAME = _F_ITEM | Qt.ItemIsEditable
+_F_DIR_ITEM = _F_ITEM | Qt.ItemIsDropEnabled
+_F_DIR_NAME = _F_NAME | Qt.ItemIsDropEnabled
+_F_ROOT = Qt.ItemFlags(Qt.ItemIsDropEnabled) if hasattr(Qt, "ItemFlags") else Qt.ItemIsDropEnabled
+
+
+class Entry:
+    """One directory entry, with the stat data the views and the sort need."""
+    __slots__ = ("name", "path", "is_dir", "is_link", "size", "mtime_ms", "uid", "_type", "_birth", "_nat")
+
+    def __init__(self, name, path, is_dir, is_link, size, mtime_ms, uid):
+        """Store the listing data; type, birth time and sort key are computed on demand."""
+        self.name, self.path = name, path
+        self.is_dir, self.is_link = is_dir, is_link
+        self.size, self.mtime_ms = size, mtime_ms
+        self.uid = uid
+        self._type = self._birth = self._nat = None
+
+    def signature(self):
+        """Return the data that, when it changes, means the row must be refreshed."""
+        return (self.is_dir, self.is_link, self.size, self.mtime_ms)
+
+    @property
+    def hidden(self) -> bool:
+        """True for dot files (hidden on Linux)."""
+        return self.name.startswith(".")
+
+    @property
+    def nat(self):
+        """Natural-sort key of the name (cached)."""
+        if self._nat is None:
+            self._nat = natural_key(self.name)
+        return self._nat
+
+    def type_text(self) -> str:
+        """Return the MIME type description shown in the Type column (cached)."""
+        if self._type is None:
+            self._type = "" if self.is_dir else _MIME.mimeTypeForFile(self.path).comment()
+        return self._type
+
+    def birth_ms(self) -> int:
+        """Return the creation time in ms since the epoch, or -1 if unknown (cached)."""
+        if self._birth is None:
+            bt = QFileInfo(self.path).birthTime()
+            self._birth = bt.toMSecsSinceEpoch() if bt.isValid() else -1
+        return self._birth
+
+
+def _stat_entry(de):
+    """Return (is_dir, is_link, size, mtime_ms) for a DirEntry, or None if it vanished.
+
+    Symlinks are followed, like QFileInfo: a link to a folder counts as a folder. Broken
+    links fall back to the link's own data.
+    """
+    try:
+        is_link = de.is_symlink()
+        try:
+            st = de.stat()
+        except OSError:
+            if not is_link:
+                return None
+            st = de.stat(follow_symlinks=False)
+        return _stat.S_ISDIR(st.st_mode), is_link, st.st_size, st.st_mtime_ns // 1_000_000
+    except OSError:
+        return None
+
+
+class DirModel(QAbstractTableModel):
+    """Flat model of the current folder: listing, sorting, watching, renaming, drag and drop."""
+    directoryLoaded = Signal(str)
+    renameFailed = Signal(str)
+    _batch = Signal(int, str, object, bool, bool)  # generation, folder, raw entries, final, rescan
+
+    def __init__(self, parent=None):
+        """Create an empty model; call setRootPath to load a folder."""
+        super().__init__(parent)
+        self._root = ""
+        self._all: dict[str, Entry] = {}     # every entry of the folder, hidden ones included
+        self._rows: list[Entry] = []          # visible entries, in display order
+        self._row_of: dict[str, int] = {}     # name -> row
+        self._show_hidden = False
+        self._gen = 0
+        self._uid = 0
+        self._sort_spec = (0, True, False, None)  # column, ascending, mixed, fuzzy scorer
+        self.stats_get = lambda path: None    # folder stats lookup, set by the view (size sort)
+        self.drop_handler = None              # callable(op, paths, dst) for drops
+        self._watcher = QFileSystemWatcher(self)
+        self._watcher.directoryChanged.connect(self._schedule_rescan)
+        self._rescan_timer = QTimer(self)
+        self._rescan_timer.setSingleShot(True)
+        self._rescan_timer.setInterval(RESCAN_DELAY)
+        self._rescan_timer.timeout.connect(self._rescan)
+        self._scanning = False
+        self._batch.connect(self._on_batch, Qt.QueuedConnection)
+
+    # ------------------------------------------------------------------ loading
+    def rootPath(self) -> str:
+        """Return the folder currently shown."""
+        return self._root
+
+    def setRootPath(self, path: str) -> QModelIndex:
+        """Show the folder at path and return its index (the invalid root index).
+
+        The folder is read on the GUI thread for up to SYNC_BUDGET seconds; a folder that
+        takes longer is finished in a worker thread. directoryLoaded is emitted once it is
+        complete (always asynchronously, like QFileSystemModel).
+        """
+        self._gen += 1
+        self._rescan_timer.stop()
+        self._scanning = False
+        if self._root:
+            self._watcher.removePath(self._root)
+        self.beginResetModel()
+        self._root = path
+        self._all = {}
+        self._rows = []
+        self._row_of = {}
+        self.endResetModel()
+        if not path:
+            return QModelIndex()
+        self._watcher.addPath(path)
+        gen = self._gen
+        try:
+            it = os.scandir(path)
+        except OSError:
+            QTimer.singleShot(0, lambda: self._emit_loaded(gen))
+            return QModelIndex()
+        raw = []
+        deadline = time.perf_counter() + SYNC_BUDGET
+        done = True
+        try:
+            for de in it:
+                s = _stat_entry(de)
+                if s is not None:
+                    raw.append((de.name, *s))
+                if time.perf_counter() > deadline:
+                    done = False
+                    break
+        except OSError:
+            pass
+        if done:
+            it.close()
+            self._add_entries(raw)
+            QTimer.singleShot(0, lambda: self._emit_loaded(gen))
+        else:
+            self._add_entries(raw)
+            self._scanning = True
+            threading.Thread(target=self._finish_scan, args=(gen, path, it), daemon=True).start()
+        return QModelIndex()
+
+    def _emit_loaded(self, gen: int):
+        """Emit directoryLoaded if the folder is still the one that was loaded."""
+        if gen == self._gen:
+            self.directoryLoaded.emit(self._root)
+
+    def _finish_scan(self, gen: int, path: str, it):
+        """Worker thread: read the rest of a big folder, publishing batches."""
+        raw = []
+        last = time.perf_counter()
+        try:
+            for de in it:
+                if gen != self._gen:
+                    return
+                s = _stat_entry(de)
+                if s is not None:
+                    raw.append((de.name, *s))
+                if time.perf_counter() - last > BATCH_INTERVAL:
+                    self._publish(gen, path, raw, False, False)
+                    raw, last = [], time.perf_counter()
+        except OSError:
+            pass
+        finally:
+            it.close()
+        self._publish(gen, path, raw, True, False)
+
+    def _publish(self, gen, path, raw, final, rescan):
+        """Send a batch to the GUI thread (ignored if the model was deleted meanwhile)."""
+        try:
+            self._batch.emit(gen, path, raw, final, rescan)
+        except RuntimeError:
+            pass
+
+    def _on_batch(self, gen, path, raw, final, rescan):
+        """GUI thread: apply a batch from the worker thread."""
+        if gen != self._gen or path != self._root:
+            return
+        if rescan:
+            self._scanning = False
+            if raw is not None:
+                self._apply_rescan(raw)
+            elif not os.path.isdir(path):  # the folder itself was deleted or moved away
+                self.beginResetModel()
+                self._all, self._rows, self._row_of = {}, [], {}
+                self.endResetModel()
+            return
+        self._add_entries(raw)
+        if final:
+            self._scanning = False
+            self.directoryLoaded.emit(path)
+
+    def _new_entry(self, name, is_dir, is_link, size, mtime_ms) -> Entry:
+        """Create an Entry for a name of the current folder."""
+        self._uid += 1
+        return Entry(name, os.path.join(self._root, name), is_dir, is_link, size, mtime_ms, self._uid)
+
+    def _visible(self, e: Entry) -> bool:
+        """True if the entry is shown with the current hidden-files setting."""
+        return self._show_hidden or not e.hidden
+
+    def _add_entries(self, raw):
+        """Add listed entries to the folder and show them in sorted order."""
+        if not raw:
+            return
+        new = []
+        for t in raw:
+            e = self._new_entry(*t)
+            self._all[e.name] = e
+            if self._visible(e):
+                new.append(e)
+        if not new:
+            return
+        if not self._rows:
+            self.beginResetModel()
+            self._rows = self._sorted(new)
+            self._reindex()
+            self.endResetModel()
+            return
+        first = len(self._rows)
+        self.beginInsertRows(QModelIndex(), first, first + len(new) - 1)
+        self._rows.extend(new)
+        self._reindex()
+        self.endInsertRows()
+        self._resort()
+
+    # ------------------------------------------------------------------ watching
+    def _schedule_rescan(self, path: str):
+        """Folder change notification: re-scan shortly (several changes are merged)."""
+        if path == self._root:
+            self._rescan_timer.start()
+
+    def _rescan(self):
+        """Re-read the current folder in a worker thread."""
+        if not self._root:
+            return
+        if self._scanning:  # a scan is running: try again after it
+            self._rescan_timer.start()
+            return
+        self._scanning = True
+        gen, path = self._gen, self._root
+        threading.Thread(target=self._rescan_worker, args=(gen, path), daemon=True).start()
+
+    def _rescan_worker(self, gen: int, path: str):
+        """Worker thread: list the whole folder for a re-scan (None if it is gone)."""
+        raw = []
+        try:
+            with os.scandir(path) as it:
+                for de in it:
+                    s = _stat_entry(de)
+                    if s is not None:
+                        raw.append((de.name, *s))
+        except OSError:
+            raw = None
+        self._publish(gen, path, raw, True, True)
+        if raw is not None and gen == self._gen:
+            # the watch may have been dropped if the folder was replaced (e.g. atomic save)
+            QTimer.singleShot(0, lambda: self._rewatch(gen))
+
+    def _rewatch(self, gen):
+        """Make sure the current folder is still watched."""
+        if gen == self._gen and self._root and self._root not in self._watcher.directories():
+            self._watcher.addPath(self._root)
+
+    def _apply_rescan(self, raw):
+        """Update rows from a fresh listing: remove, refresh and add only what changed."""
+        fresh = {t[0]: t for t in raw}
+        # removed entries (and entries that changed between file and folder: re-added below)
+        gone = [n for n, e in self._all.items() if n not in fresh or fresh[n][1] != e.is_dir]
+        for n in gone:
+            e = self._all.pop(n)
+            row = self._row_of.get(n)
+            if row is not None:
+                self.beginRemoveRows(QModelIndex(), row, row)
+                del self._rows[row]
+                self._reindex()
+                self.endRemoveRows()
+        changed = False
+        for n, e in self._all.items():
+            t = fresh[n]
+            if t[1:] != e.signature():
+                e.is_dir, e.is_link, e.size, e.mtime_ms = t[1:]
+                e._type = e._birth = None
+                row = self._row_of.get(n)
+                if row is not None:
+                    self.dataChanged.emit(self.index(row, 0), self.index(row, COLUMNS - 1))
+                    changed = True
+        added = [t for n, t in fresh.items() if n not in self._all]
+        if added:
+            self._add_entries(added)
+        elif changed:
+            self._resort()
+
+    # ------------------------------------------------------------------ sorting
+    def sort_entries(self, column: int, ascending: bool, mixed: bool, scorer=None):
+        """Sort the rows: folders first (unless mixed), then the fuzzy-filter score if a scorer
+        is given, then the column, then natural name order. Folders stay first in both
+        directions and a better fuzzy score always comes first."""
+        self._sort_spec = (column, ascending, mixed, scorer)
+        self._resort()
+
+    def sort(self, column, order=Qt.AscendingOrder):
+        """Qt entry point: sort by column, keeping the current mixed / filter settings."""
+        _, _, mixed, scorer = self._sort_spec
+        self.sort_entries(column, order == Qt.AscendingOrder, mixed, scorer)
+
+    def _key_func(self):
+        """Build the sort key function for the current sort settings."""
+        col, asc, mixed, scorer = self._sort_spec
+        stats_get = self.stats_get
+        # the list is reversed for descending order: flip the parts that must not reverse
+        dir_first = 0 if asc else 1
+        sign = -1 if asc else 1
+
+        def group(e):
+            return 0 if mixed else (dir_first if e.is_dir else 1 - dir_first)
+
+        if col == 1:
+            def primary(e):
+                if e.is_dir:
+                    st = stats_get(e.path)
+                    return st[2] if st else -1
+                return e.size
+        elif col == 2:
+            def primary(e):  # same text as the Type column
+                return "dossier" if e.is_dir else e.type_text().casefold()
+        elif col == 3:
+            def primary(e):
+                return e.mtime_ms
+        elif col == 4:
+            def primary(e):
+                return e.birth_ms()
+        elif col in (5, 6):
+            k = 0 if col == 5 else 1
+
+            def primary(e):
+                st = stats_get(e.path)
+                return st[k] if st else -1
+        else:
+            primary = None
+
+        if col == 0 and scorer is not None:
+            return lambda e: (group(e), sign * scorer(e.name), e.nat)
+        if primary is None:
+            return lambda e: (group(e), e.nat)
+        return lambda e: (group(e), primary(e), e.nat)
+
+    def _sorted(self, entries):
+        """Return entries in display order."""
+        asc = self._sort_spec[1]
+        return sorted(entries, key=self._key_func(), reverse=not asc)
+
+    def _resort(self):
+        """Re-sort the rows, moving persistent indexes (selection, current item) with them."""
+        if len(self._rows) < 2:
+            return
+        old = self._rows
+        new = self._sorted(old)
+        if all(a is b for a, b in zip(old, new)):
+            return
+        self.layoutAboutToBeChanged.emit()
+        pos = {e.uid: i for i, e in enumerate(new)}
+        frm = self.persistentIndexList()
+        to = []
+        for idx in frm:
+            e = old[idx.row()] if 0 <= idx.row() < len(old) else None
+            to.append(self.createIndex(pos[e.uid], idx.column(), e.uid) if e else QModelIndex())
+        self._rows = new
+        self._reindex()
+        self.changePersistentIndexList(frm, to)
+        self.layoutChanged.emit()
+
+    def _reindex(self):
+        """Rebuild the name -> row map."""
+        self._row_of = {e.name: i for i, e in enumerate(self._rows)}
+
+    # ------------------------------------------------------------------ hidden files
+    def setFilter(self, filters):
+        """Show or hide dot files (only the QDir.Hidden flag is used; everything else is shown)."""
+        show = bool(filters & QDir.Hidden)
+        if show == self._show_hidden:
+            return
+        self._show_hidden = show
+        if not self._root:
+            return
+        self.beginResetModel()
+        self._rows = self._sorted([e for e in self._all.values() if self._visible(e)])
+        self._reindex()
+        self.endResetModel()
+
+    # ------------------------------------------------------------------ Qt model API
+    def rowCount(self, parent=QModelIndex()):
+        """Number of visible entries (the model is flat)."""
+        return 0 if parent.isValid() else len(self._rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        """Name, Size, Type, Modified, Created, Folders, Files."""
+        return 0 if parent.isValid() else COLUMNS
+
+    def index(self, *args):
+        """index(row, column, parent=QModelIndex()) as usual, or index(path) for an entry of
+        the current folder (the invalid root index for the folder itself)."""
+        a0 = args[0]
+        if type(a0) is int:  # the common case: index(row, column[, parent])
+            column = args[1]
+            if (len(args) > 2 and args[2].isValid()) or not (0 <= a0 < len(self._rows)) \
+                    or not (0 <= column < COLUMNS):
+                return QModelIndex()
+            return self.createIndex(a0, column, self._rows[a0].uid)
+        if isinstance(a0, str):
+            path = a0
+            column = args[1] if len(args) > 1 else 0
+            if self._root and os.path.dirname(path.rstrip("/") or "/") == self._root:
+                row = self._row_of.get(os.path.basename(path.rstrip("/")))
+                if row is not None:
+                    return self.createIndex(row, column, self._rows[row].uid)
+            return QModelIndex()
+        row, column = args[0], args[1]
+        parent = args[2] if len(args) > 2 else QModelIndex()
+        if parent.isValid() or not (0 <= row < len(self._rows)) or not (0 <= column < COLUMNS):
+            return QModelIndex()
+        return self.createIndex(row, column, self._rows[row].uid)
+
+    def dir_count(self) -> int:
+        """Number of visible folders."""
+        return sum(1 for e in self._rows if e.is_dir)
+
+    def entry(self, index) -> Entry | None:
+        """Return the Entry of an index, or None for the root / an invalid index."""
+        if not index.isValid():
+            return None
+        r = index.row()
+        return self._rows[r] if 0 <= r < len(self._rows) else None
+
+    def data(self, index, role=Qt.DisplayRole):
+        """Name (column 0) and type (column 2); the proxy provides everything else."""
+        e = self.entry(index)
+        if e is None:
+            return None
+        col = index.column()
+        if role in (Qt.DisplayRole, Qt.EditRole):
+            if col == 0:
+                return e.name
+            if col == 2:
+                return "Dossier" if e.is_dir else e.type_text()
+        return None
+
+    def flags(self, index):
+        """Items are selectable, draggable and renamable; folders and the root accept drops."""
+        if not index.isValid():
+            return _F_ROOT
+        r = index.row()
+        rows = self._rows
+        if not 0 <= r < len(rows):
+            return _F_ITEM
+        if rows[r].is_dir:
+            return _F_DIR_NAME if index.column() == 0 else _F_DIR_ITEM
+        return _F_NAME if index.column() == 0 else _F_ITEM
+
+    def setData(self, index, value, role=Qt.EditRole):
+        """Rename the entry (column 0, edit role)."""
+        e = self.entry(index)
+        if e is None or role != Qt.EditRole or index.column() != 0:
+            return False
+        new = str(value).strip()
+        if not new or new == e.name:
+            return False
+        if "/" in new or new in (".", ".."):
+            self.renameFailed.emit(f"Nom invalide : « {new} »")
+            return False
+        dst = os.path.join(self._root, new)
+        if os.path.lexists(dst):
+            self.renameFailed.emit(f"« {new} » existe déjà")
+            return False
+        try:
+            os.rename(e.path, dst)
+        except OSError as err:
+            self.renameFailed.emit(f"Impossible de renommer : {err.strerror or err}")
+            return False
+        del self._all[e.name]
+        e.name, e.path = new, dst
+        e._type = e._nat = None
+        self._all[new] = e
+        row = index.row()
+        if not self._visible(e):
+            self.beginRemoveRows(QModelIndex(), row, row)
+            del self._rows[row]
+            self._reindex()
+            self.endRemoveRows()
+            return True
+        self._reindex()
+        self.dataChanged.emit(self.index(row, 0), self.index(row, COLUMNS - 1))
+        self._resort()
+        return True
+
+    # ------------------------------------------------------------------ drag and drop
+    def mimeTypes(self):
+        """Dragged items are file URLs."""
+        return ["text/uri-list"]
+
+    def mimeData(self, indexes):
+        """Return the URLs of the dragged entries."""
+        seen, urls = set(), []
+        for idx in indexes:
+            e = self.entry(idx)
+            if e is not None and e.uid not in seen:
+                seen.add(e.uid)
+                urls.append(QUrl.fromLocalFile(e.path))
+        md = QMimeData()
+        md.setUrls(urls)
+        return md
+
+    def supportedDragActions(self):
+        """Entries can be copied or moved."""
+        return Qt.CopyAction | Qt.MoveAction
+
+    def supportedDropActions(self):
+        """Drops copy or move."""
+        return Qt.CopyAction | Qt.MoveAction
+
+    def canDropMimeData(self, data, action, row, column, parent):
+        """Accept local file URLs."""
+        return data.hasUrls() and action in (Qt.CopyAction, Qt.MoveAction)
+
+    def dropMimeData(self, data, action, row, column, parent):
+        """Copy or move dropped files into the folder dropped on (or the current folder).
+
+        The operation is handed to drop_handler, which runs it in the background. Files that
+        are already in the target folder, and a folder dropped into itself, are skipped.
+        """
+        if action not in (Qt.CopyAction, Qt.MoveAction) or not data.hasUrls() or self.drop_handler is None:
+            return False
+        e = self.entry(parent)
+        dst = e.path if (e is not None and e.is_dir) else self._root
+        if not dst:
+            return False
+        paths = []
+        for u in data.urls():
+            if not u.isLocalFile():
+                continue
+            p = u.toLocalFile().rstrip("/") or "/"
+            if os.path.dirname(p) == dst or p == dst or dst.startswith(p + "/"):
+                continue
+            paths.append(p)
+        if not paths:
+            return False
+        op = "move" if action == Qt.MoveAction else "copy"
+        handler = self.drop_handler
+        QTimer.singleShot(0, lambda: handler(op, paths, dst))
+        return True
+
+    # ------------------------------------------------------------------ QFileSystemModel-like helpers
+    def filePath(self, index) -> str:
+        """Full path of an entry; the current folder for the root index."""
+        e = self.entry(index)
+        return e.path if e is not None else self._root
+
+    def fileName(self, index) -> str:
+        """Name of an entry."""
+        e = self.entry(index)
+        return e.name if e is not None else os.path.basename(self._root.rstrip("/"))
+
+    def isDir(self, index) -> bool:
+        """True for folders and links to folders (and for the root)."""
+        e = self.entry(index)
+        return e.is_dir if e is not None else True
+
+    def size(self, index) -> int:
+        """Size in bytes (of the link target for symlinks)."""
+        e = self.entry(index)
+        return e.size if e is not None else 0
+
+    def lastModified(self, index) -> QDateTime:
+        """Modification time."""
+        e = self.entry(index)
+        if e is None:
+            return QDateTime()
+        return QDateTime.fromMSecsSinceEpoch(e.mtime_ms)
+
+    def fileInfo(self, index) -> QFileInfo:
+        """QFileInfo of an entry (or of the current folder for the root)."""
+        return QFileInfo(self.filePath(index))
+
+    def type(self, index) -> str:
+        """Type description, as in the Type column."""
+        e = self.entry(index)
+        if e is None:
+            return "Dossier"
+        return "Dossier" if e.is_dir else e.type_text()

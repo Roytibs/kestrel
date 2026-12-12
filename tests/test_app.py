@@ -5,6 +5,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 tmp = tempfile.mkdtemp()
 os.environ["HOME"] = tmp
 os.environ["XDG_CONFIG_HOME"] = os.path.join(tmp, ".config")
+os.environ["KESTREL_INDEX_ROOTS"] = tmp  # don't index the host's /media, /mnt, /run/media
 for d in ("Documents/Projets/alpha", "Documents/Factures", "Images", "Téléchargements"):
     os.makedirs(os.path.join(tmp, d))
 for i in range(1, 13):

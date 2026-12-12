@@ -8,7 +8,7 @@ interface is in French.
 
 ![Kestrel](docs/screenshots/kestrel.png)
 
-**Current version: 1.5.19.** See [CHANGELOG.md](CHANGELOG.md) and
+**Current version: 1.5.20.** See [CHANGELOG.md](CHANGELOG.md) and
 [docs/STATUS.md](docs/STATUS.md) for where the project stands.
 
 ## Features
@@ -86,18 +86,19 @@ To build a new AppImage from the current sources, see
 ## Tests
 
 ```sh
-QT_QPA_PLATFORM=offscreen python3 tests/test_app.py
+QT_QPA_PLATFORM=offscreen python3 tests/test_app.py       # whole application
+QT_QPA_PLATFORM=offscreen python3 tests/test_dirmodel.py  # folder model
 ```
 
-The test runs headless in a temporary `HOME` and uses fake `lsblk` / `udisksctl` tools. It
-currently fails on machines with real removable drives mounted under `/run/media`; see
-[docs/STATUS.md](docs/STATUS.md).
+The tests run headless in a temporary `HOME`. `test_app.py` uses fake `lsblk` and
+`udisksctl` tools.
 
 ## Repository layout
 
 ```
 src/kestrel/        the application (Python package)
   app.py            main window, panes and tabs, views, sidebar, palette, "Go to"
+  dirmodel.py       folder model: background listing, sorting, watching, rename, drag and drop
   look.py           theme palette, SVG icons, stylesheet, thumbnails, delegates, smooth scrolling
   core.py           UI-independent logic: utilities, file index, file operations, batch rename, install
   indexer.py        standalone indexer process for "Go to"
