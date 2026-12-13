@@ -2574,7 +2574,9 @@ class Sidebar(QWidget):
             if rdev is not None:
                 it.setData(0, D.DEVICE, rdev.path)
             seen.add("/")
-        for d in self.devices:
+        # ordre par nom (lsblk suit sda, sdb… qui ne reflète pas les étiquettes) ;
+        # espaces ignorés pour que « HDD 2 » passe avant « HDD3 »
+        for d in sorted(self.devices, key=lambda d: natural_key("".join(d.display_name().split()))):
             if d.system or (d.key in hidden and not show_hidden):
                 continue
             kind = "usb" if d.removable else "hdd"
