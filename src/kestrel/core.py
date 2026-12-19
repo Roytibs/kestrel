@@ -27,6 +27,17 @@ HOME = os.path.expanduser("~")
 # --------------------------------------------------------------------------
 # Utilitaires
 # --------------------------------------------------------------------------
+def clean_env() -> dict:
+    """Return an environment for launching an external application, without AppImage-specific variables."""
+    env = dict(os.environ)
+    for k in ("APPDIR", "APPIMAGE", "ARGV0", "OWD", "PYTHONHOME", "PYTHONPATH", "QT_PLUGIN_PATH",
+              "QML2_IMPORT_PATH", "LD_PRELOAD"):
+        env.pop(k, None)
+    if "APPDIR" in os.environ and "LD_LIBRARY_PATH" in env:
+        env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
 def human_size(n: int) -> str:
     """Format a byte count as a human-readable size with French units (o, Ko, Mo…)."""
     for unit in ("o", "Ko", "Mo", "Go", "To"):

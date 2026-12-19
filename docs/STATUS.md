@@ -57,11 +57,8 @@ Everything in the README's feature list is implemented and in daily use. The hea
   Tests that wait for background work use a wait that sleeps between event-loop passes.
 
 ### Code health
-- `folderview.py` (~1,500 lines) and `app.py` (~1,600, mostly `MainWindow`) are still large.
-- `devices.py` and `archive.py` import `properties.clean_env` lazily. That helper belongs in
-  `core.py`.
-- Tar extraction uses `filter="data"`, which needs Python 3.12+ (or a recent 3.8–3.11
-  patch release), although `pyproject.toml` allows ≥ 3.9.
+- `look.py` (~1,800 lines: palette, icons, stylesheet, thumbnails, delegates, smooth scrolling)
+  is now the largest module; `properties.py` (~1,200) comes next.
 
 ### Packaging
 - The AppImage uses PySide6-Essentials from PyPI: a PDF shows as an image of its first page

@@ -11,6 +11,7 @@ from PySide6.QtGui import (QKeySequence, QAbstractFileIconProvider, QColor, QDes
                            QPainterPath, QPen, QRegion)
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QHeaderView, QMainWindow, QToolButton, QWidget
 
+from .core import clean_env
 from .look import T, ui_icon
 
 
@@ -29,7 +30,6 @@ def empty_icons():
 
 def _system_open(path: str):
     """Last resort: let the desktop choose (xdg-open), with a clean environment."""
-    from .properties import clean_env
     if shutil.which("xdg-open"):
         try:
             subprocess.Popen(["xdg-open", path], env=clean_env(), start_new_session=True,

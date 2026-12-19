@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit,
                                QVBoxLayout)
 
-from .core import human_size
+from .core import human_size, clean_env
 
 SYSTEM_MOUNTS = {"/", "/boot", "/boot/efi", "/efi", "/home", "/usr", "/var", "/opt", "/srv", "/nix", "/gnu",
                  "/root", "/tmp", "[SWAP]"}
@@ -141,8 +141,7 @@ def partitions_of(disk: str, devices: list[Device]) -> list[Device]:
 # Commandes (asynchrones)
 # --------------------------------------------------------------------------
 def _env() -> QProcessEnvironment:
-    """Build a QProcessEnvironment from the cleaned environment (see properties.clean_env)."""
-    from .properties import clean_env
+    """Build a QProcessEnvironment from the cleaned environment (see core.clean_env)."""
     env = QProcessEnvironment()
     for k, v in clean_env().items():
         env.insert(k, v)

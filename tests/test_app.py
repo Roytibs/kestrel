@@ -84,7 +84,8 @@ assert res and res[0][0].endswith("rapport_final.md")
 
 # renommage par lot
 paths = [os.path.join(v.current, f"photo{i}.txt") for i in (1, 2, 10)]
-dlg = K.BatchRenameDialog(w, paths)
+from kestrel.core import BatchRenameDialog
+dlg = BatchRenameDialog(w, paths)
 dlg.template.setText("vacances_{n:3}"); dlg.refresh()
 print("lot :", dlg._new)
 assert dlg._new == ["vacances_001.txt", "vacances_002.txt", "vacances_003.txt"]

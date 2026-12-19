@@ -25,14 +25,22 @@ modules by part, without behaviour changes:
 
 | Module | Contents |
 |---|---|
-| `folderview.py` | `FolderProxy`, `FastTree`, the result list classes, `ViewLevelPopup`, `FolderView` |
+| `folderview.py` | `FolderView`: toolbar, the three views, view levels, navigation, counters |
+| `folderproxy.py` | `FolderProxy`, the filter proxy between `DirModel` and the views |
+| `views.py` | `FastTree`, the result list classes, `ViewLevelPopup` |
+| `foldersearch.py` | `FolderSearchMixin`: filter, recursive and content search of `FolderView` |
 | `tabs.py` | `Pane` and the tab MIME type |
 | `sidebar.py` | `Sidebar` |
 | `pickers.py` | `QuickPicker`, `GoToPicker`, `ActionPopup`, `CommandPalette` |
 | `pathbar.py` | `PathBar` |
 | `transition.py` | `ViewTransition` |
 | `widgets.py` | `tool_button`, `vsep`, `SepHeader`, `FillColumn`, `WindowCorners`, `WindowControls`, `DropOverlay` |
-| `app.py` | `MainWindow`, `apply_theme()`, `main()` |
+| `app.py` | `MainWindow` (window, actions, panes, settings, session), `apply_theme()`, `main()` |
+| `filemenu.py` | `FileMenuMixin`: the file context menu and its submenus (open with, tags, share…) |
+| `fileactions.py` | `FileActionsMixin`: clipboard, file operations, new items, archives, devices |
+
+`MainWindow` and `FolderView` inherit their mixins (plain classes listed before the Qt base),
+so `self` is the window or the tab in every method, wherever it is written.
 
 The imports between them have no cycles. The back references to `MainWindow` are type
 annotations only, imported under `TYPE_CHECKING`.

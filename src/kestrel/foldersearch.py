@@ -1,0 +1,170 @@
+"""Kestrel — the filter field of a folder tab: simple filter, recursive name search and search
+in contents, run in a thread with results streamed into the results list (FolderView mixin)."""
+from __future__ import annotations
+
+import datetime as _dt
+import os
+import threading
+import time
+
+from PySide6.QtCore import QItemSelectionModel, Qt, Slot
+from PySide6.QtGui import QColor
+
+from .core import content_search, human_size
+from .look import T, icon_for
+from .views import ResultItem
+
+
+class FolderSearchMixin:
+    """Filter and search of FolderView (see folderview.py)."""
+
+    # ----- filtre (simple et récursif)
+    def _rec_toggled(self, on):
+        """Recursive filter on/off (off also ends a search in contents)."""
+        if not on and self.b_content.isChecked():
+            self.b_content.blockSignals(True)
+            self.b_content.setChecked(False)
+            self.b_content.blockSignals(False)
+            self._content_mode_changed()
+        self._filter_changed(self.filter.text())
+
+    def _content_toggled(self, on):
+        """Search in file contents on/off; it searches the subfolders too."""
+        self._content_mode_changed()
+        if on and not self.b_rec.isChecked():
+            self.b_rec.setChecked(True)   # starts the search through _rec_toggled
+            return
+        self._filter_changed(self.filter.text())
+
+    def _content_mode_changed(self):
+        on = self.b_content.isChecked()
+        self.results.setColumnHidden(4, not on)
+        self.filter.setPlaceholderText("Texte à chercher dans les fichiers…" if on else "")
+        if not on:
+            self._update_counts()
+
+    def _filter_changed(self, text):
+        """Apply the filter: fuzzy in-folder filter, or a delayed recursive search."""
+        if self.b_rec.isChecked() and text.strip():
+            self.proxy.set_pattern("")
+            self._search_timer.setInterval(450 if self.b_content.isChecked() else 220)
+            self._search_timer.start()
+            self.results.viewport().update()   # results shown meanwhile: re-highlight the letters
+            return
+        self._search_token += 1
+        self._show_results(False)
+        self.proxy.set_pattern(text)
+        # The letters in blue depend on the text: repaint even when the same rows stay shown
+        # (typing "f" then "fa" keeps the same files, and nothing else would repaint them).
+        self.tree.clear_row_cache()
+        for view in self.folder_views:
+            view.viewport().update()
+        self.proxy.sort(self.tree.header().sortIndicatorSection(), self.tree.header().sortIndicatorOrder())
+        first = self.proxy.index(0, 0, self.view().rootIndex())
+        if first.isValid():
+            self.view().selectionModel().setCurrentIndex(first, QItemSelectionModel.NoUpdate)
+        self._update_counts()
+
+    def _show_results(self, on: bool):
+        """Switch between the recursive results list and the folder view."""
+        self._results_on = on
+        if on:
+            self.stack.setCurrentWidget(self.results)
+        else:
+            if self.results.topLevelItemCount() or getattr(self, "_search_toast", False):
+                self.toast_lbl.hide()
+            self.results.clear()
+            self.stack.setCurrentIndex(self.MODE_WIDGET[self.mode_of(self.level)])
+
+    def _start_search(self):
+        """Start a recursive name (or contents) search in a background thread."""
+        if self.b_content.isChecked():
+            query = self.filter.text().strip()
+            if len(query) < 2:
+                return
+        else:
+            query = self.filter.text().strip().lower()
+            if not query:
+                return
+        self._search_token += 1
+        token = self._search_token
+        self.results.clear()
+        self._show_results(True)
+        show_hidden = self.settings.value("showHidden", False, bool)
+        if self.b_content.isChecked():
+            self.toast("Recherche dans le contenu des fichiers…", 60000, search=True)
+            target, args = content_search, (token, self.current, query, show_hidden,
+                                            lambda: token != self._search_token, self._bridge.found.emit)
+        else:
+            self.toast("Recherche dans les sous-dossiers…", 60000, search=True)
+            target, args = self._search_worker, (token, self.current, query.split(), show_hidden)
+        threading.Thread(target=target, args=args, daemon=True).start()
+
+    def _search_worker(self, token, root, tokens, show_hidden):
+        """Walk the tree matching name tokens and emit results in batches (thread)."""
+        batch, total, scanned = [], 0, 0
+        deadline = time.monotonic() + 10
+        last = time.monotonic()
+        for d, dirs, files in os.walk(root):
+            if token != self._search_token:
+                return
+            time.sleep(0)
+            if not show_hidden:
+                dirs[:] = [x for x in dirs if not x.startswith(".")]
+            for name, is_dir in [(x, True) for x in dirs] + [(x, False) for x in files]:
+                scanned += 1
+                if not show_hidden and name.startswith("."):
+                    continue
+                ln = name.lower()
+                if all(t in ln for t in tokens):
+                    p = os.path.join(d, name)
+                    try:
+                        st = os.lstat(p)
+                        size, mtime = st.st_size, st.st_mtime
+                    except OSError:
+                        size, mtime = 0, 0
+                    batch.append((p, is_dir, size, mtime))
+                    total += 1
+            now = time.monotonic()
+            if batch and now - last > 0.25:
+                self._bridge.found.emit(token, batch, False, scanned)
+                batch, last = [], now
+            if total >= 5000 or scanned > 400_000 or now > deadline:
+                break
+        self._bridge.found.emit(token, batch, True, scanned)
+
+    @Slot(int, list, bool, int)
+    def _search_found(self, token, batch, done, scanned):
+        """Add a batch of search results, ignoring stale searches."""
+        if token != self._search_token:
+            return
+        self.results.setSortingEnabled(False)
+        for p, is_dir, size, mtime, *hit in batch:
+            rel = os.path.relpath(os.path.dirname(p), self.current)
+            it = ResultItem([os.path.basename(p), "" if rel == "." else rel,
+                                  "" if is_dir else human_size(size),
+                                  _dt.datetime.fromtimestamp(mtime).strftime("%d/%m/%Y %H:%M") if mtime else "",
+                                  f"{hit[0]} : {hit[1]}" if hit else ""])
+            if hit:
+                it.setToolTip(4, f"Ligne {hit[0]} : {hit[1]}")
+                it.setForeground(4, QColor(T["dim"]))
+            it.setIcon(0, icon_for(p, is_dir))
+            it.setData(0, Qt.UserRole, p)
+            it.setData(1, Qt.UserRole, is_dir)
+            it.setData(2, Qt.UserRole, -1 if is_dir else size)
+            it.setData(3, Qt.UserRole, mtime)
+            it.setForeground(1, QColor(T["dim"]))
+            it.setForeground(2, QColor(T["dim"]))
+            it.setForeground(3, QColor(T["dim"]))
+            it.setTextAlignment(2, int(Qt.AlignRight | Qt.AlignVCenter))
+            self.results.addTopLevelItem(it)
+        self.results.setSortingEnabled(True)
+        n = self.results.topLevelItemCount()
+        if self.results.currentItem() is None and n:
+            self.results.setCurrentItem(self.results.topLevelItem(0), 0, QItemSelectionModel.NoUpdate)
+        if done and self.b_content.isChecked():
+            self.toast(f"{n} fichier{'s' if n > 1 else ''} contien{'nent' if n > 1 else 't'} ce texte", 6000, search=True)
+        elif done:
+            self.toast(f"{n} résultat{'s' if n > 1 else ''} dans les sous-dossiers ({scanned:,} éléments parcourus)"
+                       .replace(",", " "), 6000, search=True)
+        self._sel_changed()

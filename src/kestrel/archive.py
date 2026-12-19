@@ -14,7 +14,7 @@ import zipfile
 
 from PySide6.QtCore import QObject, Signal
 
-from .core import unique_dest
+from .core import unique_dest, clean_env
 
 TAR_MODES = {"tar.gz": "w:gz", "tar.xz": "w:xz", "tar.bz2": "w:bz2", "tar": "w"}
 COMPOUND = (".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz", ".tar.lzma", ".tar.z")
@@ -23,6 +23,39 @@ ARCHIVE_EXTS = {"zip", "tar", "gz", "tgz", "xz", "txz", "bz2", "tbz", "tbz2", "z
                 "cbr", "epub"}
 # extensions affichées dans le menu « Extraire » (les paquets/livres restent ouvrables par leur application)
 EXTRACT_MENU_EXTS = ARCHIVE_EXTS - {"deb", "rpm", "apk", "epub", "xpi", "jar", "cbz", "cbr"}
+
+
+
+# tarfile's "data" filter (Python 3.12, and 3.8–3.11 security releases) refuses members that
+# would escape the target folder, links pointing outside it, devices, and strips set-id bits.
+# The same checks are done here when it is missing, so Python 3.9+ stays enough.
+_HAS_DATA_FILTER = hasattr(tarfile, "data_filter")
+
+
+def _safe_member(m, out: str):
+    """The member to extract (set-id bits dropped). Raises tarfile.TarError, as the data filter
+    does, for absolute or escaping paths, links leading outside out, devices and FIFOs."""
+    import copy
+    base = os.path.realpath(out)
+
+    def inside(p: str) -> bool:
+        p = os.path.realpath(p)
+        return p == base or p.startswith(base + os.sep)
+    name = m.name
+    if os.path.isabs(name) or not inside(os.path.join(base, name)):
+        raise tarfile.TarError(f"« {name} » serait extrait hors du dossier de destination")
+    if m.ischr() or m.isblk() or m.isfifo():
+        raise tarfile.TarError(f"« {name} » est un fichier spécial (périphérique ou tube)")
+    if m.issym():
+        target = os.path.join(base, os.path.dirname(name), m.linkname)
+        if os.path.isabs(m.linkname) or not inside(target):
+            raise tarfile.TarError(f"le lien « {name} » pointe hors du dossier de destination")
+    if m.islnk() and (os.path.isabs(m.linkname) or not inside(os.path.join(base, m.linkname))):
+        raise tarfile.TarError(f"le lien « {name} » pointe hors du dossier de destination")
+    m = copy.copy(m)
+    # like the data filter: no set-id / sticky bits, no group or other write, owner can read/write
+    m.mode = (m.mode & 0o755) | (0o700 if m.isdir() else 0o600)
+    return m
 
 
 def _which(*names) -> str | None:
@@ -152,7 +185,6 @@ def compress(paths: list[str], dest: str, fmt: str, progress=None, cancelled=lam
 
 def _run_tool(cmd, cwd, progress, cancelled, total=100):
     """Run an external archive tool, parsing "NN%" progress from its stdout; raise on failure or cancellation."""
-    from .properties import clean_env
     proc = subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=clean_env(),
                             stdin=subprocess.DEVNULL)
     import re
@@ -227,7 +259,10 @@ def _extract_raw(archive: str, out: str, progress, cancelled):
                     raise Cancelled()
                 if progress:
                     progress(done, total, m.name)
-                tf.extract(m, out, filter="data")
+                if _HAS_DATA_FILTER:
+                    tf.extract(m, out, filter="data")
+                else:
+                    tf.extract(_safe_member(m, out), out)
                 done += m.size
         return
     # autres formats : outil externe

@@ -114,8 +114,13 @@ The tests run headless in a temporary `HOME`. `test_app.py` uses fake `lsblk` an
 
 ```
 src/kestrel/        the application (Python package)
-  app.py            main window: actions, menus, file operations, session, entry point
-  folderview.py     one folder tab: filter proxy, views, recursive and content search
+  app.py            main window: actions, panes, settings, session, entry point
+  filemenu.py       file context menu and its submenus (mixin of the main window)
+  fileactions.py    clipboard, file operations, archives, devices (mixin of the main window)
+  folderview.py     one folder tab: toolbar, views, view levels, navigation
+  folderproxy.py    filter proxy between the folder model and the views
+  views.py          details tree, search result items, view level popup
+  foldersearch.py   filter, recursive and content search (mixin of the folder tab)
   tabs.py           a pane: tab bar, tab drag and drop
   sidebar.py        places, bookmarks, drives, devices, tags
   pickers.py        "Go to" picker and command palette

@@ -58,7 +58,7 @@ seen = {}
 class FakeDialog:
     def __init__(self, parent, paths): seen["paths"] = paths; self.renamed = []
     def exec(self): return QDialog.Rejected
-K.BatchRenameDialog = FakeDialog
+import kestrel.fileactions as _FA; _FA.BatchRenameDialog = FakeDialog
 nv.navigate(C); wait(300); nv.tree.clearSelection()
 w.batch_rename()
 check("renommage par lot : fichiers cachés exclus s'ils sont masqués",
@@ -113,6 +113,38 @@ choose(d, 2, "Interdit"); d._apply(); wait(50)
 check("état intermédiaire : chacun garde son x (0740, 0640)", (mode(f3), mode(f1)) == (0o740, 0o640))
 d = PropertiesDialog(w, [dd]); choose(d, 2, "Interdit"); d.recursive_cb.setChecked(True); d._apply(); wait(50)
 check("récursif : le script du dossier reste exécutable (0750)", mode(script) == 0o750 and mode(dd) == 0o750)
+
+# --- archives tar sans le filtre « data » (Python < 3.12) : mêmes refus
+import io as _io, tarfile as _tar
+from kestrel import archive as _arch
+T_DIR = os.path.join(tmp, "tars"); os.makedirs(T_DIR)
+def mktar(name, members):
+    path = os.path.join(T_DIR, name)
+    with _tar.open(path, "w") as tf:
+        for n, kw in members:
+            ti = _tar.TarInfo(n); [setattr(ti, k, v) for k, v in kw.items()]
+            data = b"x" if ti.type == _tar.REGTYPE else b""
+            ti.size = len(data); tf.addfile(ti, _io.BytesIO(data) if data else None)
+    return path
+good = mktar("bon.tar", [("doc/a.txt", {"mode": 0o4755}), ("doc/lien", {"type": _tar.SYMTYPE, "linkname": "a.txt"})])
+bad = mktar("mauvais.tar", [("../dehors.txt", {})])
+badlink = mktar("lien.tar", [("l", {"type": _tar.SYMTYPE, "linkname": "../../etc/passwd"})])
+saved = _arch._HAS_DATA_FILTER
+for flag in sorted({True, False} if saved else {False}):
+    _arch._HAS_DATA_FILTER = flag
+    out = os.path.join(T_DIR, f"out-{flag}"); os.makedirs(out)
+    res = _arch.extract(good, out)
+    a = next((os.path.join(r, f) for r, _d, fs in os.walk(out) for f in fs if f == "a.txt"), None)
+    check(f"tar sain extrait, bit setuid retiré (filtre data : {flag})",
+          a is not None and not os.stat(a).st_mode & 0o4000)
+    for t in (bad, badlink):
+        try:
+            _arch.extract(t, out); refused = False
+        except Exception:  # noqa: BLE001
+            refused = True
+        check(f"tar dangereux refusé : {os.path.basename(t)} (filtre data : {flag})",
+              refused and not os.path.exists(os.path.join(T_DIR, "dehors.txt")))
+_arch._HAS_DATA_FILTER = saved
 
 print("TOUS LES TESTS OK" if not fails else "ÉCHEC")
 sys.exit(1 if fails else 0)

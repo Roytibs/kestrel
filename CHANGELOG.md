@@ -5,6 +5,13 @@ AppImages; their individual changes were not recorded. This history starts when 
 brought into a local repository.
 
 ## Unreleased
+- Code split (no behaviour change; every function's source is unchanged): app.py 1,660 → 975
+  lines with filemenu.py and fileactions.py (mixins of MainWindow); folderview.py 1,525 → 953
+  with folderproxy.py, views.py and foldersearch.py (mixin of FolderView).
+- clean_env moved to core.py (it was imported lazily from properties.py by four modules).
+- Tar extraction stays safe on Python 3.9–3.11 without tarfile's "data" filter: the same
+  checks (escaping paths, outside links, devices, set-id bits) are done by hand, and an unsafe
+  archive is refused in both cases.
 - Big folders open with much shorter pauses (60,000 entries: Détails 590 → ~200 ms, list and
   icons 230 → ~70 ms). The scan thread now builds, keys and sorts the entries and the UI only
   merges them in one reset (no more per-batch re-sort; a slow folder still shows what it has

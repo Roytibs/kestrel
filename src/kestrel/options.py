@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLa
 
 from . import look
 from .widgets import shortcut_text
-from .look import T, ui_icon
+from .look import ui_icon
 
 if TYPE_CHECKING:
     from .app import MainWindow
