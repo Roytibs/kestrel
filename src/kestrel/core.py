@@ -148,6 +148,8 @@ from .indexer import skip_dir   # one exclusion rule for the indexer process and
 # Search in file contents
 # --------------------------------------------------------------------------
 CONTENT_MAX_FILES = 2000        # files listed at most
+CONTENT_MAX_PER_FILE = 500     # matching lines kept per file
+CONTENT_MAX_LINES = 20000      # matching lines kept in all
 CONTENT_MAX_SIZE = 20 << 20     # bigger files are not read
 CONTENT_SNIPPET = 160           # characters of the matching line shown
 
@@ -166,30 +168,35 @@ def _snippet(line: str, query: str) -> str:
 def content_search(token, root: str, query: str, show_hidden: bool, stale, emit):
     """Find the text files under root containing query (case-insensitive unless query has a
     capital letter, like ripgrep's smart case), in a thread. Calls emit(token, batch, done,
-    scanned) with batch rows (path, False, size, mtime, line number, snippet); stops when
-    stale() turns true. Uses ripgrep when installed, otherwise reads the files itself
-    (binary files, the folders skipped by the index and files over 20 MB are left out)."""
-    batch, total, last = [], 0, time.monotonic()
+    files) with batch rows (path, False, size, mtime, hits), hits being every matching
+    (line number, snippet) of the file (at most CONTENT_MAX_PER_FILE); stops when stale()
+    turns true. Uses ripgrep when installed, otherwise reads the files itself (binary files,
+    the folders skipped by the index and files over 20 MB are left out)."""
+    batch, files, lines, last = [], 0, 0, time.monotonic()
 
-    def add(path, lineno, text):
-        nonlocal batch, total, last
+    def add(path, hits):
+        nonlocal batch, files, lines, last
         try:
             st = os.stat(path)
             size, mtime = st.st_size, st.st_mtime
         except OSError:
             size, mtime = 0, 0
-        batch.append((path, False, size, mtime, lineno, _snippet(text, query)))
-        total += 1
+        batch.append((path, False, size, mtime, hits))
+        files += 1
+        lines += len(hits)
         now = time.monotonic()
         if now - last > 0.25:
-            emit(token, batch, False, total)
+            emit(token, batch, False, files)
             batch, last = [], now
+
+    def full() -> bool:
+        return files >= CONTENT_MAX_FILES or lines >= CONTENT_MAX_LINES
 
     rg = shutil.which("rg")
     if rg:
-        cmd = [rg, "--fixed-strings", "--smart-case", "--max-count", "1", "--line-number", "--null",
-               "--no-heading", "--color", "never", "--no-messages", "--no-ignore",
-               "--max-filesize", str(CONTENT_MAX_SIZE), "--max-columns", "2000"]
+        cmd = [rg, "--fixed-strings", "--smart-case", "--max-count", str(CONTENT_MAX_PER_FILE),
+               "--line-number", "--null", "--no-heading", "--color", "never", "--no-messages",
+               "--no-ignore", "--max-filesize", str(CONTENT_MAX_SIZE), "--max-columns", "2000"]
         if show_hidden:
             cmd.append("--hidden")
         cmd += ["--glob", "!{.git,node_modules,__pycache__,.cache,.Trash-*}", "--", query, root]
@@ -198,29 +205,38 @@ def content_search(token, root: str, query: str, show_hidden: bool, stale, emit)
         except OSError:
             proc = None
         if proc is not None:
+            cur, hits = None, []
             try:
+                # ripgrep prints the lines of one file together (it buffers each file's output)
                 for raw in proc.stdout:
                     if stale():
                         break
                     path, _, rest = raw.partition(b"\0")
                     num, _, text = rest.partition(b":")
-                    add(os.fsdecode(path), int(num or 0), text.decode("utf-8", "replace"))
-                    if total >= CONTENT_MAX_FILES:
-                        break
+                    if path != cur:
+                        if cur is not None:
+                            add(os.fsdecode(cur), hits)
+                            if full():
+                                cur = None
+                                break
+                        cur, hits = path, []
+                    hits.append((int(num or 0), _snippet(text.decode("utf-8", "replace"), query)))
+                if cur is not None and not stale():
+                    add(os.fsdecode(cur), hits)
             finally:
                 proc.kill()
                 proc.wait()
-            emit(token, batch, True, total)
+            emit(token, batch, True, files)
             return
 
     smart = query != query.lower()
     needle = query if smart else query.lower()
-    for d, dirs, files in os.walk(root):
+    for d, dirs, names in os.walk(root):
         if stale():
             return
         dirs[:] = [x for x in dirs if not skip_dir(os.path.join(d, x), x)
                    and (show_hidden or not x.startswith("."))]
-        for name in files:
+        for name in names:
             if not show_hidden and name.startswith("."):
                 continue
             p = os.path.join(d, name)
@@ -231,18 +247,22 @@ def content_search(token, root: str, query: str, show_hidden: bool, stale, emit)
                     if b"\0" in fh.read(8192):
                         continue
                     fh.seek(0)
+                    hits = []
                     for n, raw in enumerate(fh, 1):
                         line = raw.decode("utf-8", "replace")
                         if needle in (line if smart else line.lower()):
-                            add(p, n, line)
-                            break
+                            hits.append((n, _snippet(line, query)))
+                            if len(hits) >= CONTENT_MAX_PER_FILE:
+                                break
+                if hits:
+                    add(p, hits)
             except OSError:
                 continue
-            if total >= CONTENT_MAX_FILES or stale():
+            if full() or stale():
                 break
-        if total >= CONTENT_MAX_FILES:
+        if full():
             break
-    emit(token, batch, True, total)
+    emit(token, batch, True, files)
 
 
 class FileIndex(QObject):

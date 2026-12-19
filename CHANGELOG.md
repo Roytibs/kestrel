@@ -5,6 +5,11 @@ AppImages; their individual changes were not recorded. This history starts when 
 brought into a local repository.
 
 ## Unreleased
+- Search in contents lists every matching line: each file found unfolds into its lines (line
+  number, the line with every occurrence of the text in the accent colour), up to 500 lines a
+  file and 20,000 in all. Choosing a line scrolls the inspector's preview to it with the text
+  selected (without sliding long lines sideways when the text fits). The "Lignes" column gives
+  the count per file and the summary the total. Lines stay in order whatever the sort.
 - Code split (no behaviour change; every function's source is unchanged): app.py 1,660 → 975
   lines with filemenu.py and fileactions.py (mixins of MainWindow); folderview.py 1,525 → 953
   with folderproxy.py, views.py and foldersearch.py (mixin of FolderView).

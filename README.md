@@ -28,8 +28,8 @@ interface is in French.
   images (zoom, fullscreen), text and code (syntax colouring), PDF pages, audio (play / seek),
   folder contents and video thumbnails.
 - **Filtering.** Type anywhere to filter the current folder; Ctrl+Shift+F searches subfolders
-  too, Ctrl+Alt+F searches inside the files (with ripgrep when installed), showing the matching
-  line and jumping to it in the inspector.
+  too, Ctrl+Alt+F searches inside the files (with ripgrep when installed): each file unfolds
+  into every matching line, and choosing a line shows it in the inspector.
 - **Options window** (Ctrl+,): general, appearance, scrolling, shortcuts and system settings,
   applied at once.
 - **Customisable shortcuts** (Options → Raccourcis), with conflict checks.

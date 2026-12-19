@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QModelIndex, QObject, QSize, Qt, Signal
-from PySide6.QtCore import QRect, QRectF
-from PySide6.QtGui import QColor, QCursor, QPainter, QPalette, QPen, QPixmap
+from PySide6.QtCore import QPointF, QRect, QRectF
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QPalette, QPen, QPixmap
 from PySide6.QtWidgets import (QApplication, QStyleOptionViewItem, QFrame, QHBoxLayout,
                                QSizePolicy, QSlider, QStyle, QStyledItemDelegate, QToolButton,
                                QTreeView, QTreeWidgetItem, QVBoxLayout)
@@ -137,13 +137,18 @@ class FastTree(QTreeView):
         painter.drawPixmap(r.topLeft(), pm)
 
 
+LINE_ROLE = int(Qt.UserRole) + 1   # line number of a "matching line" row of a content search
+
+
 class ResultNameDelegate(QStyledItemDelegate):
     """Name column of the recursive search results: the usual item, with the letters that
-    match the search in the accent colour."""
+    match the search in the accent colour. The rows under a file found by a search in
+    contents show a line number and the line, with the searched text in the accent colour."""
 
-    def __init__(self, view, query):
+    def __init__(self, view, query, content_query=lambda: ""):
         super().__init__(view)
         self.query = query
+        self.content_query = content_query
 
     def paint(self, p, option, index):
         """Paint the row without its text, then the name with the matches highlighted."""
@@ -155,17 +160,71 @@ class ResultNameDelegate(QStyledItemDelegate):
         style.drawControl(QStyle.CE_ItemViewItem, opt, p, opt.widget)
         tr = style.subElementRect(QStyle.SE_ItemViewItemText, opt, opt.widget)
         selected = bool(opt.state & QStyle.State_Selected)
+        line = index.data(LINE_ROLE)
+        if line is not None:
+            self._paint_line(p, tr, int(line), name, opt.fontMetrics, selected)
+            return
         p.save()
         draw_name(p, tr.adjusted(2, 0, -2, 0), name, opt.fontMetrics, Qt.AlignLeft,
                   QColor(T["seltext"] if selected else T["text"]), self.query(), selected)
         p.restore()
 
 
+    def _paint_line(self, p, rect, line: int, text: str, fm, selected: bool):
+        """Line number in a dim gutter, then the line with every occurrence highlighted."""
+        p.save()
+        gutter = fm.horizontalAdvance("00000") + 10
+        dim = QColor(T["seltext"] if selected else T["dim"])
+        p.setPen(dim)
+        p.drawText(QRect(rect.x(), rect.y(), gutter - 10, rect.height()), Qt.AlignRight | Qt.AlignVCenter, str(line))
+        r = QRect(rect.x() + gutter, rect.y(), max(0, rect.width() - gutter), rect.height())
+        shown = fm.elidedText(text, Qt.ElideRight, r.width())
+        q = self.content_query()
+        spans = []
+        if q:
+            hay, needle = (shown, q) if q != q.lower() else (shown.lower(), q.lower())   # smart case
+            at = hay.find(needle)
+            while at >= 0:
+                spans.append((at, at + len(needle)))
+                at = hay.find(needle, at + len(needle))
+        color = QColor(T["seltext"] if selected else T["text"])
+        hl = QColor(T["seltext"] if selected else T["acc"])
+        x, pos = float(r.x()), 0
+        base = QFont(p.font())
+        bold = QFont(base)
+        bold.setBold(True)
+        fmb = QFontMetrics(bold)
+        for a, b in spans + [(len(shown), len(shown))]:
+            if a > pos:
+                part = shown[pos:a]
+                p.setFont(base)
+                p.setPen(color)
+                p.drawText(QRectF(x, r.y(), r.right() - x, r.height()), Qt.AlignLeft | Qt.AlignVCenter, part)
+                x += fm.horizontalAdvance(part)
+            if b > a:
+                part = shown[a:b]
+                p.setFont(bold)
+                p.setPen(hl)
+                p.drawText(QRectF(x, r.y(), r.right() - x, r.height()), Qt.AlignLeft | Qt.AlignVCenter, part)
+                w = fmb.horizontalAdvance(part)
+                if selected:
+                    p.drawLine(QPointF(x, r.bottom() - 2), QPointF(x + w, r.bottom() - 2))
+                x += w
+            pos = b
+        p.restore()
+
+
 class ResultItem(QTreeWidgetItem):
-    """Result row with natural sort and numeric sort of sizes and dates."""
+    """Result row with natural sort and numeric sort of sizes and dates. The matching lines
+    under a file always stay in line order."""
 
     def __lt__(self, other):
         """Compare by the current sort column, then by natural name order."""
+        la, lb = self.data(0, LINE_ROLE), other.data(0, LINE_ROLE)
+        if la is not None and lb is not None:
+            tw = self.treeWidget()
+            desc = tw is not None and tw.header().sortIndicatorOrder() == Qt.DescendingOrder
+            return la > lb if desc else la < lb   # always top-down, whatever the sort order
         col = self.treeWidget().sortColumn() if self.treeWidget() else 0
         def key(it):
             name = natural_key(it.text(0))

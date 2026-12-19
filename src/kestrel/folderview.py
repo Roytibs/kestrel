@@ -16,7 +16,7 @@ from .core import APP_NAME, HOME, human_size, pretty_path
 from .dirmodel import DirModel
 from .folderproxy import FolderProxy
 from .foldersearch import FolderSearchMixin
-from .views import FastTree, ResultNameDelegate, ViewLevelPopup, _SearchBridge
+from .views import LINE_ROLE, FastTree, ResultNameDelegate, ViewLevelPopup, _SearchBridge
 from .properties import open_files
 from .look import T, GridDelegate, ListDelegate, NameDelegate, icon_for, services, smooth, ui_icon
 from .pathbar import PathBar
@@ -201,7 +201,7 @@ class FolderView(FolderSearchMixin, QWidget):
         self.results = QTreeWidget(self)
         self.results.setHeader(SepHeader(self.results))
         self.results.setObjectName("results")
-        self.results.setHeaderLabels(["Nom", "Dossier", "Taille", "Modifié le", "Ligne trouvée"])
+        self.results.setHeaderLabels(["Nom", "Dossier", "Taille", "Modifié le", "Lignes"])
         self.results.setRootIsDecorated(False)
         self.results.setUniformRowHeights(True)
         self.results.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -210,7 +210,8 @@ class FolderView(FolderSearchMixin, QWidget):
         self.results.setIconSize(QSize(18, 18))
         self.results.setMouseTracking(True)
         self.results.setItemDelegateForColumn(0, ResultNameDelegate(
-            self.results, lambda: "" if self.b_content.isChecked() else self.filter.text().strip()))
+            self.results, lambda: "" if self.b_content.isChecked() else self.filter.text().strip(),
+            lambda: self.filter.text().strip() if self.b_content.isChecked() else ""))
         smooth(self.results)
         rh = self.results.header()
         rh.setSectionResizeMode(0, QHeaderView.Interactive)
@@ -914,9 +915,18 @@ class FolderView(FolderSearchMixin, QWidget):
     def selected_paths(self) -> list[str]:
         """Return the selected paths."""
         if self._results_on:
-            return [it.data(0, Qt.UserRole) for it in self.results.selectedItems()]
+            # a file and some of its matching lines may be selected together: each path once
+            return list(dict.fromkeys(it.data(0, Qt.UserRole) for it in self.results.selectedItems()))
         rows = self.tree.selectionModel().selectedRows(0)
         return [self.model.filePath(self.proxy.mapToSource(i)) for i in rows]
+
+    def current_line(self) -> int | None:
+        """Line number of the current row when it is a matching line of a search in contents."""
+        if self._results_on:
+            it = self.results.currentItem()
+            n = it.data(0, LINE_ROLE) if it else None
+            return int(n) if n is not None else None
+        return None
 
     def current_path(self) -> str | None:
         """Return the path of the current item, or None."""

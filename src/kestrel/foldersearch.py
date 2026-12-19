@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor
 
 from .core import content_search, human_size
 from .look import T, icon_for
-from .views import ResultItem
+from .views import LINE_ROLE, ResultItem
 
 
 class FolderSearchMixin:
@@ -89,6 +89,9 @@ class FolderSearchMixin:
         self._search_token += 1
         token = self._search_token
         self.results.clear()
+        self._found_lines = 0
+        # a search in contents lists each file with its matching lines under it
+        self.results.setRootIsDecorated(self.b_content.isChecked())
         self._show_results(True)
         show_hidden = self.settings.value("showHidden", False, bool)
         if self.b_content.isChecked():
@@ -139,15 +142,27 @@ class FolderSearchMixin:
         if token != self._search_token:
             return
         self.results.setSortingEnabled(False)
-        for p, is_dir, size, mtime, *hit in batch:
+        for p, is_dir, size, mtime, *rest in batch:
+            hits = rest[0] if rest else []
             rel = os.path.relpath(os.path.dirname(p), self.current)
+            summary = f"{len(hits)} ligne{'s' if len(hits) > 1 else ''}" if hits else ""
             it = ResultItem([os.path.basename(p), "" if rel == "." else rel,
                                   "" if is_dir else human_size(size),
                                   _dt.datetime.fromtimestamp(mtime).strftime("%d/%m/%Y %H:%M") if mtime else "",
-                                  f"{hit[0]} : {hit[1]}" if hit else ""])
-            if hit:
-                it.setToolTip(4, f"Ligne {hit[0]} : {hit[1]}")
+                                  summary])
+            if hits:
+                self._found_lines += len(hits)
+                it.setToolTip(4, f"Ligne {hits[0][0]} : {hits[0][1]}" if len(hits) == 1
+                              else f"{len(hits)} lignes contiennent ce texte")
+                it.setTextAlignment(4, int(Qt.AlignRight | Qt.AlignVCenter))
                 it.setForeground(4, QColor(T["dim"]))
+                for n, text in hits:
+                    child = ResultItem([text])
+                    child.setData(0, Qt.UserRole, p)
+                    child.setData(0, LINE_ROLE, n)
+                    child.setToolTip(0, f"Ligne {n} : {text}")
+                    it.addChild(child)
+                    child.setFirstColumnSpanned(True)
             it.setIcon(0, icon_for(p, is_dir))
             it.setData(0, Qt.UserRole, p)
             it.setData(1, Qt.UserRole, is_dir)
@@ -158,12 +173,18 @@ class FolderSearchMixin:
             it.setForeground(3, QColor(T["dim"]))
             it.setTextAlignment(2, int(Qt.AlignRight | Qt.AlignVCenter))
             self.results.addTopLevelItem(it)
+            if hits:
+                for i in range(it.childCount()):
+                    it.child(i).setFirstColumnSpanned(True)
+                it.setExpanded(True)
         self.results.setSortingEnabled(True)
         n = self.results.topLevelItemCount()
         if self.results.currentItem() is None and n:
             self.results.setCurrentItem(self.results.topLevelItem(0), 0, QItemSelectionModel.NoUpdate)
         if done and self.b_content.isChecked():
-            self.toast(f"{n} fichier{'s' if n > 1 else ''} contien{'nent' if n > 1 else 't'} ce texte", 6000, search=True)
+            k = self._found_lines
+            self.toast(f"{n} fichier{'s' if n > 1 else ''} contien{'nent' if n > 1 else 't'} ce texte"
+                       + (f" ({k} ligne{'s' if k > 1 else ''})" if n else ""), 6000, search=True)
         elif done:
             self.toast(f"{n} résultat{'s' if n > 1 else ''} dans les sous-dossiers ({scanned:,} éléments parcourus)"
                        .replace(",", " "), 6000, search=True)

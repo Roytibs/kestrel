@@ -12,6 +12,8 @@ def put(rel, text):
         fh.write(text)
 put("code/outil.py", "#!/usr/bin/env python3\nimport os\n\n\ndef taille(p):\n    # facture fournisseur\n    return 0\n")
 put("notes/2026/janvier.md", "# Janvier\n" + "ligne\n" * 80 + "Payer la Facture Fournisseur avant le 15.\n")
+put("notes/relances.txt", "relances\n" + "".join(("facture fournisseur n°%d\n" % i) if i % 10 == 0 else "autre\n"
+                                                for i in range(1, 61)))
 put("notes/courses.txt", "pain, lait\n")
 put("node_modules/lib/x.js", "// facture fournisseur\n")
 put(".cache/c.txt", "facture fournisseur\n")
@@ -19,7 +21,7 @@ with open(os.path.join(D, "binaire.bin"), "wb") as fh:
     fh.write(b"\0\1facture fournisseur")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QPageSize, QPainter, QPdfWriter
 app = QApplication([]); app.setApplicationName("Kestrel"); app.setOrganizationName("Kestrel")
 pw = QPdfWriter(os.path.join(D, "rapport.pdf")); pw.setPageSize(QPageSize(QPageSize.A4))
@@ -75,20 +77,41 @@ def search(text):
 w.content_filter(); wait(100)
 check("contenu : active aussi les sous-dossiers", v.b_rec.isChecked() and v.b_content.isChecked())
 found = search("facture fournisseur")
-check(f"contenu ({'ripgrep' if shutil.which('rg') else 'Python'}) : bons fichiers", found == ["code/outil.py", "notes/2026/janvier.md"])
+check(f"contenu ({'ripgrep' if shutil.which('rg') else 'Python'}) : bons fichiers", found == ["code/outil.py", "notes/2026/janvier.md", "notes/relances.txt"])
 row = next(v.results.topLevelItem(i) for i in range(v.results.topLevelItemCount())
            if v.results.topLevelItem(i).text(0) == "janvier.md")
-check("ligne trouvée affichée", row.text(4).startswith("82 : Payer la Facture") and not v.results.isColumnHidden(4))
+check("nombre de lignes affiché", row.text(4) == "1 ligne" and row.child(0).data(0, 0x0101) == 82 and not v.results.isColumnHidden(4))
 v.results.setCurrentItem(row); wait(400)
 cur = insp.text.textCursor()
 check("l'aperçu saute au texte trouvé", insp.text.toPlainText()[cur.selectionStart():cur.selectionEnd()].lower() == "facture fournisseur")
 check("majuscule = respect de la casse", search("Facture Fournisseur") == ["notes/2026/janvier.md"])
+# toutes les lignes trouvées d'un fichier, sous lui
+def lines_check(label):
+    search("facture fournisseur")
+    rel = next(v.results.topLevelItem(i) for i in range(v.results.topLevelItemCount())
+               if v.results.topLevelItem(i).text(0) == "relances.txt")
+    nums = [rel.child(i).data(0, 0x0101) for i in range(rel.childCount())]
+    check(f"{label} : chaque ligne trouvée listée ({nums})", nums == [11, 21, 31, 41, 51, 61] and rel.isExpanded()
+          and rel.text(4) == "6 lignes" and rel.child(2).text(0) == "facture fournisseur n°30")
+    return rel
+rel = lines_check("contenu")
+check(f"le bilan compte les lignes ({v.toast_lbl.text()})", "(8 lignes)" in v.toast_lbl.text())
+v.results.setCurrentItem(rel.child(3)); wait(400)
+cur = insp.text.textCursor()
+check("ligne choisie : l'aperçu y saute", cur.blockNumber() == 40
+      and insp.text.toPlainText()[cur.selectionStart():cur.selectionEnd()].lower() == "facture fournisseur")
+v.results.clearSelection(); rel.setSelected(True); rel.child(0).setSelected(True)
+check("fichier et ligne sélectionnés : chemin une seule fois", len(v.selected_paths()) == 1)
+v.results.sortByColumn(0, Qt.DescendingOrder); wait(50)
+check("tri décroissant : lignes toujours dans l'ordre", [rel.child(i).data(0, 0x0101) for i in range(rel.childCount())][:2] == [11, 21])
+v.results.sortByColumn(1, Qt.AscendingOrder)
 
 # --- même chose sans ripgrep
 real_which = core.shutil.which
 core.shutil.which = lambda name: None if name == "rg" else real_which(name)
-check("contenu (Python) : bons fichiers", search("facture fournisseur") == ["code/outil.py", "notes/2026/janvier.md"])
+check("contenu (Python) : bons fichiers", search("facture fournisseur") == ["code/outil.py", "notes/2026/janvier.md", "notes/relances.txt"])
 check("contenu (Python) : casse", search("Facture Fournisseur") == ["notes/2026/janvier.md"])
+lines_check("contenu (Python)")
 core.shutil.which = real_which
 
 w.content_filter(); wait(100)

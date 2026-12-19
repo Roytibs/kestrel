@@ -171,6 +171,7 @@ class Inspector(QFrame):
         self.big.setAlignment(Qt.AlignCenter)
         self._highlighter = None
         self.find_text = ""   # set by the window during a search in contents: jump to it
+        self.find_line = None   # and the matching line chosen in the results, if any
         # PDF pages and an audio player, when QtPdf / QtMultimedia are installed
         # PDF pages and audio player: created on first use (QMediaPlayer loads FFmpeg and the
         # audio output, about 1 s, which used to delay every start)
@@ -311,6 +312,15 @@ class Inspector(QFrame):
             self.grid.addWidget(vl, r, 1)
         self.grid.setColumnStretch(1, 1)
 
+    def _scroll_left_if_visible(self):
+        """Keep the text scrolled to its left edge when the selection fits in view (finding it
+        scrolled long lines sideways and cut the start of every line)."""
+        hs = self.text.horizontalScrollBar()
+        before = hs.value()
+        hs.setValue(0)
+        if self.text.cursorRect().right() > self.text.viewport().width() - 8:
+            hs.setValue(before)
+
     def _image_tools(self, on: bool):
         """Show or hide the image toolbar."""
         self.img_bar.setVisible(on)
@@ -414,8 +424,20 @@ class Inspector(QFrame):
                     lang = language_of(path, txt[:200].split("\n", 1)[0])
                     if lang and len(txt) < 200_000:
                         self._highlighter = CodeHighlighter(self.text.document(), lang)
-                    if self.find_text and self.text.find(self.find_text):
+                    block = self.text.document().findBlockByNumber(self.find_line - 1) if self.find_line else None
+                    if block is not None and block.isValid():
+                        # the chosen matching line: the searched text on it selected, in view
+                        self.text.setTextCursor(QTextCursor(block))
+                        if not (self.find_text and self.text.find(self.find_text)
+                                and self.text.textCursor().blockNumber() == block.blockNumber()):
+                            c = QTextCursor(block)
+                            c.select(QTextCursor.LineUnderCursor)
+                            self.text.setTextCursor(c)
+                        self.text.centerCursor()
+                        self._scroll_left_if_visible()
+                    elif self.find_text and self.text.find(self.find_text):
                         self.text.centerCursor()   # found text selected and in view
+                        self._scroll_left_if_visible()
                     else:
                         self.text.moveCursor(QTextCursor.Start)
                     self.stack.setCurrentWidget(self.text)

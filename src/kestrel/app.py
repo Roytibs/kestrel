@@ -701,6 +701,7 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         if self.preview.isVisible():
             # a search in contents: the text preview jumps to the searched text
             self.preview.find_text = v.filter.text().strip() if v._results_on and v.b_content.isChecked() else ""
+            self.preview.find_line = v.current_line()
             self.preview.show_path(v.current_path() or v.current)
 
     def toast(self, msg):
