@@ -122,6 +122,23 @@ op("petite copie", lambda: w.run_op("copy", [os.path.join(A, "photo.jpg")], B))
 run_until(lambda: False, 1.0)   # au-delà des 0,4 s du minuteur d'affichage
 stuck = [d for d in w.findChildren(FileOpDialog) if d.isVisible()]
 check("petite copie : pas de fenêtre de progression restée ouverte", not stuck and os.path.exists(os.path.join(B, "photo.jpg")))
+# 7c. fermer la fenêtre pendant une copie : question, puis annulation propre
+for f in os.listdir(B):
+    if f.startswith("gros"):
+        os.remove(os.path.join(B, f))
+w.run_op("copy", [os.path.join(A, "gros.bin")], B)
+wk = w._workers[-1][1]
+wk.paused = True   # held in the middle (from the page cache the copy takes a fraction of a second)
+run_until(lambda: wk._done_bytes > 0, 10)
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.No)
+w.close(); run_until(lambda: False, 0.1)
+check("fermeture refusée : fenêtre et copie continuent", w.isVisible() and bool(w._workers))
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+w.close(); run_until(lambda: False, 0.3)
+th = [t for t, _w, _b in w._workers]
+check("fermeture acceptée : copie annulée, fil arrêté, pas de fichier partiel",
+      not w.isVisible() and wk.cancelled and all(t.isFinished() for t in th)
+      and not os.path.exists(os.path.join(B, "gros.bin")))
 # 8. menu contextuel sans attendre kdeconnect-cli
 t0 = time.perf_counter(); w._kdeconnect_devices(); dt = time.perf_counter() - t0
 check(f"liste KDE Connect lue sans attendre ({1000*dt:.1f} ms)", dt < 0.05)

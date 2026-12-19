@@ -1,5 +1,7 @@
 # Kestrel
 
+[![Tests](https://github.com/Roytibs/kestrel/actions/workflows/tests.yml/badge.svg)](https://github.com/Roytibs/kestrel/actions/workflows/tests.yml)
+
 A fast, keyboard-friendly file manager for Linux, written in Python with Qt (PySide6).
 
 Kestrel borrows the ergonomics of File Pilot (tabs in the title bar, split view, instant
@@ -95,6 +97,10 @@ To build one from the current sources: `tools/build_appimage.sh` (details in
 [docs/BUILDING.md](docs/BUILDING.md)).
 
 ## Tests
+
+`tools/run_tests.sh` runs every suite and reports each one (set `PYTHON` to use another
+interpreter). GitHub Actions runs it on every push and pull request, with Python 3.9 and 3.13
+and PySide6-Essentials from PyPI. One suite at a time:
 
 ```sh
 QT_QPA_PLATFORM=offscreen python3 tests/test_app.py       # whole application

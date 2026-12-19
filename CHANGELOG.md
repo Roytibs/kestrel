@@ -5,6 +5,12 @@ AppImages; their individual changes were not recorded. This history starts when 
 brought into a local repository.
 
 ## Unreleased
+- Tests run on GitHub Actions at every push and pull request (Python 3.9 and 3.13, PySide6-
+  Essentials from PyPI, Qt offscreen); tools/run_tests.sh runs every suite locally the same way.
+- Closing the window during a file operation asks whether to cancel it; if so it is cancelled
+  cleanly (no partial file) before Kestrel quits. Kestrel used to abort ("QThread destroyed
+  while still running"), and could do so even just after an operation ended: each operation
+  now waits for its thread to stop.
 - Search in contents lists every matching line: each file found unfolds into its lines (line
   number, the line with every occurrence of the text in the accent colour), up to 500 lines a
   file and 20,000 in all. Choosing a line scrolls the inspector's preview to it with the text

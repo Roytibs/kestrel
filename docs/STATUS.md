@@ -69,4 +69,3 @@ Everything in the README's feature list is implemented and in daily use. The hea
 
 - An English UI: an i18n layer with French kept as a translation. Around 600–700 strings,
   several with French plurals built in f-strings.
-- Run the tests in CI.

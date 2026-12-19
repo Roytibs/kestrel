@@ -131,8 +131,8 @@ md = QMimeData(); md.setUrls([QUrl.fromLocalFile(loose)])
 dst_i = v.proxy.mapToSource(row_named("2025"))
 ok = v.model.dropMimeData(md, Qt.MoveAction, -1, -1, dst_i)
 end = time.perf_counter() + 5
-while time.perf_counter() < end and not os.path.exists(os.path.join(D, "Factures", "2025", "à-ranger.pdf")):
-    app.processEvents(); time.sleep(0.01)
+while time.perf_counter() < end and (w._workers or not os.path.exists(os.path.join(D, "Factures", "2025", "à-ranger.pdf"))):
+    app.processEvents(); time.sleep(0.01)   # the operation finished too (its thread stopped)
 check("dépôt sur un sous-dossier déplié", ok and os.path.exists(os.path.join(D, "Factures", "2025", "à-ranger.pdf")))
 # lettres du filtre à surligner
 from kestrel.core import fuzzy_positions

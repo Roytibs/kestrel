@@ -872,7 +872,15 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
                           + " · <b>Ctrl+molette</b> taille des vignettes · tapez pour filtrer.</p>")
 
     def closeEvent(self, ev):
-        """Save the session (tabs, panels, bookmarks, recents, geometry) on close."""
+        """Save the session (tabs, panels, bookmarks, recents, geometry) on close. A file
+        operation still running is cancelled first, if the user agrees (else the window stays)."""
+        if self._workers:
+            r = QMessageBox.question(self, APP_NAME, "Une opération sur des fichiers est en cours.\n\n"
+                                     "L'annuler et quitter ?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if r != QMessageBox.Yes:
+                ev.ignore()
+                return
+            self.stop_workers()
         s = self.settings
         if self.no_session:
             super().closeEvent(ev)

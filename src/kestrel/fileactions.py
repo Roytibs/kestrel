@@ -209,6 +209,8 @@ class FileActionsMixin:
 
         def finished(errors):
             thread.quit()
+            thread.wait(2000)   # really stopped: a QThread destroyed while running aborts Kestrel
+            thread.deleteLater()
             dlg.canceled.disconnect()   # closing emits canceled: not a user cancel
             dlg.cancel()   # also stops the "show after 0.4 s" timer (see run_op)
             dlg.hide()
@@ -230,6 +232,17 @@ class FileActionsMixin:
         thread.started.connect(worker.run)
         self._workers.append((thread, worker, bridge))
         thread.start()
+
+    def stop_workers(self, timeout_ms: int = 10000):
+        """Cancel the file operations still running and wait for their threads (a cancelled
+        copy removes its partial file before it stops)."""
+        for thread, worker, _bridge in list(self._workers):
+            worker.cancelled = True
+            if hasattr(worker, "paused"):
+                worker.paused = False
+        for thread, _worker, _bridge in list(self._workers):
+            thread.quit()
+            thread.wait(timeout_ms)
 
     def open_in_tab(self):
         """Open the selected folders in background tabs."""
@@ -308,6 +321,8 @@ class FileActionsMixin:
 
         def finished(errors):
             thread.quit()
+            thread.wait(2000)   # really stopped: a QThread destroyed while running aborts Kestrel
+            thread.deleteLater()
             dlg.finish()   # also stops its "show after 0.4 s" timer
             self._workers.remove((thread, worker, bridge))
             bridge.deleteLater()
