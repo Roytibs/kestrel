@@ -47,10 +47,10 @@ Everything in the README's feature list is implemented and in daily use. The hea
   left open across a theme change keeps the old ones.
 
 ### Possible UI freezes
-- Folders of tens of thousands of entries can still freeze the UI for up to ~0.5 s while the
-  last batch is merged and re-sorted.
+- Opening a folder of 60,000 entries still pauses the UI once: ~70 ms in the list and icon
+  views, ~200 ms in Détails, where QTreeView lays out every row through two Python flags()
+  calls (~130 ms at that size, a floor while the model is written in Python).
 - Each folder change costs ~20 ms for a screenful of rows (the first paint computes every cell).
-- The "Go to" search runs on the UI thread. It is fast in practice, but has no upper bound.
 
 ### Tests
 - `QTest.qWait` keeps the Python GIL while it waits, so worker threads barely run during it.

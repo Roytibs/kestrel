@@ -110,6 +110,13 @@ w.grab().save(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "do
 
 # Aller à (capture)
 w.goto.popup(); w.goto.edit.setText("rap"); pump(0.5)
+assert w.goto.list.count() > 0 and "rapport" in w.goto.list.item(0).text().lower(), "Aller à : résultats en arrière-plan"
+# Entrée tout de suite après la frappe : les résultats sont d'abord mis à jour
+from PySide6.QtGui import QKeyEvent as _KE
+w.goto.edit.setText("zzz-introuvable"); w.goto.flush()
+assert w.goto.list.count() == 0, "Aller à : Entrée agit sur la recherche à jour"
+w.goto.edit.setText("rap"); pump(0.5)
+print("Aller à en arrière-plan OK")
 w.goto.grab().save(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "docs", "screenshots", "screenshot_goto.png"))
 w.goto.close()
 w.palette_.popup(); w.palette_.edit.setText("ren"); pump(0.3)

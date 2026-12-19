@@ -364,8 +364,10 @@ class FileIndex(QObject):
         self.running = False
         self.finished.emit(len(paths))
 
-    def search(self, query: str, max_results: int = 200):
-        """Return up to max_results (path, is_dir) pairs matching every query token, best first."""
+    def search(self, query: str, max_results: int = 200, stale=None):
+        """Return up to max_results (path, is_dir) pairs matching every query token, best first.
+        stale() is polled now and then: when it turns true (a newer query was typed) the search
+        stops and returns []."""
         tokens = query.lower().split()
         if not tokens:
             return []
@@ -375,6 +377,8 @@ class FileIndex(QObject):
         first = tokens[0]
         rest = tokens[1:]
         for i, lp in enumerate(lower):
+            if stale is not None and not i & 0x7FFF and stale():
+                return []
             if first in lp and all(t in lp for t in rest):
                 hits.append(i)
                 if len(hits) > 20000:
@@ -394,8 +398,15 @@ class FileIndex(QObject):
                 s += 120
             s -= lp.count("/") * 15 + len(lp) // 3
             scored.append((s, i))
-        scored.sort(key=lambda t: (-t[0], natural_key(lower[t[1]])))
-        return [(paths[i], isdir[i]) for _, i in scored[:max_results]]
+        if not scored:
+            return []
+        # natural order only among the best scores (a natural key for each of 20,000 hits
+        # took ~0.1 s): sort by score, keep the scores that make the cut, then order those
+        scored.sort(key=lambda t: -t[0])
+        cut = scored[min(max_results, len(scored)) - 1][0]
+        best = [t for t in scored if t[0] >= cut]
+        best.sort(key=lambda t: (-t[0], natural_key(lower[t[1]])))
+        return [(paths[i], isdir[i]) for _, i in best[:max_results]]
 
 
 # --------------------------------------------------------------------------

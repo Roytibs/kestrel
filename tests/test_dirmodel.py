@@ -120,6 +120,36 @@ check(f"30 000 fichiers : navigate() rend la main en {t_nav} ms avec {first} lig
 check(f"chargement complet signalé à {loaded[0][1] if loaded else '?'} ms", loaded and m.rowCount() == 30000, m.rowCount())
 p = v.proxy; root = v.tree.rootIndex()
 check("ordre naturel (f9 avant f10)", [p.data(p.index(r, 0, root)) for r in range(11)] == [f"f{i}.dat" for i in range(11)])
+allnames = [p.data(p.index(r, 0, root)) for r in range(p.rowCount(root))]
+check("ordre complet identique à un tri neuf", allnames == sorted(allnames, key=natural_key) and len(set(allnames)) == 30000)
+# tri changé pendant le chargement : la fusion préparée est écartée, l'ordre reste juste
+loaded.clear(); v.navigate(A); QTest.qWait(300); loaded.clear()
+v.navigate(big); v.tree.sortByColumn(0, Qt.DescendingOrder)
+t_end = time.perf_counter() + 20
+while not loaded and time.perf_counter() < t_end: QTest.qWait(20)
+QTest.qWait(200)
+desc = [p.data(p.index(r, 0, root)) for r in range(p.rowCount(root))]
+check("tri décroissant changé en plein chargement", desc == sorted(desc, key=natural_key, reverse=True) and len(desc) == 30000,
+      desc[:3])
+v.tree.sortByColumn(0, Qt.AscendingOrder); QTest.qWait(200)
+# sélection faite pendant le chargement : conservée
+loaded.clear(); v.navigate(A); QTest.qWait(300); loaded.clear()
+v.navigate(big); r0 = v.proxy.index(3, 0, v.tree.rootIndex()); picked = v.proxy.data(r0)
+from PySide6.QtCore import QItemSelectionModel as _ISM
+v.tree.selectionModel().select(r0, _ISM.ClearAndSelect | _ISM.Rows)
+t_end = time.perf_counter() + 20
+while not loaded and time.perf_counter() < t_end: QTest.qWait(20)
+QTest.qWait(200)
+sel = [v.proxy.data(i) for i in v.tree.selectionModel().selectedRows()]
+check(f"sélection gardée pendant le chargement ({picked})", sel == [picked], sel)
+# pause maximale de l'interface pendant un chargement complet
+loaded.clear(); v.navigate(A); QTest.qWait(300); loaded.clear()
+v.tree.selectionModel().clear()
+gap, last = 0, time.perf_counter(); v.navigate(big)
+t_end = time.perf_counter() + 20
+while not loaded and time.perf_counter() < t_end:
+    app.processEvents(); now = time.perf_counter(); gap = max(gap, now - last); last = now; time.sleep(0.002)
+check(f"pause max de l'interface pendant le chargement : {gap*1000:.0f} ms", gap < 0.25)
 # partir pendant un chargement
 v.navigate(big); QTest.qWait(5); v.navigate(A); QTest.qWait(1500)
 check("navigation pendant un chargement : pas de mélange", names() == ["deux.txt", "sous-dossier"], names()[:5])

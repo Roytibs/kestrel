@@ -72,6 +72,7 @@ class FolderProxy(QSortFilterProxyModel):
     def set_pattern(self, text: str):
         """Set the fuzzy filter pattern and re-filter."""
         self.pattern = text.strip().lower()
+        self._update_identity()
         self._cache.clear()
         self.invalidateFilter()
 
@@ -188,6 +189,22 @@ class FolderProxy(QSortFilterProxyModel):
         if col >= 4:
             return None
         return super().data(index, role)
+
+    def flags(self, index):
+        """Without a filter the proxy rows are the model rows (it never sorts): answer from the
+        model directly. A view lays out every row through flags() (twice per row), and going
+        through mapToSource cost two more Python calls each: ~0.3 s at 60,000 rows."""
+        f = self._flags_at
+        if f is not None:
+            return f(index.row(), index.column()) if index.isValid() else super().flags(index)
+        return super().flags(index)
+
+    _flags_at = None   # the model's flags_at while nothing is filtered (DirModel rows are flat)
+
+    def _update_identity(self):
+        src = self.sourceModel()
+        self._flags_at = (getattr(src, "flags_at", None)
+                          if not self.pattern and not self.hide_dirs else None)
 
     def filterAcceptsRow(self, row, parent):
         """Accept rows of the root folder matching the pattern (and folder visibility)."""
@@ -484,6 +501,9 @@ class FolderView(QWidget):
         self.apply_hidden(settings.value("showHidden", False, bool))
         self.proxy = FolderProxy(self)
         self.proxy.setSourceModel(self.model)
+        self.proxy._update_identity()
+        self.model.keeps_rows = lambda: any(vw.selectionModel() is not None and vw.selectionModel().hasSelection()
+                                            for vw in self.folder_views)
         self.proxy.mixed = settings.value("mixedSort", False, bool)
 
         # --- barre d'outils
@@ -898,6 +918,7 @@ class FolderView(QWidget):
     def _toggle_dirs(self):
         """Show or hide folders in the listing."""
         self.proxy.hide_dirs = not self.proxy.hide_dirs
+        self.proxy._update_identity()
         self.proxy.invalidateFilter()
         self.b_dirs.setToolTip("Dossiers masqués — cliquer pour les afficher" if self.proxy.hide_dirs
                                else "Dossiers visibles — cliquer pour les masquer")

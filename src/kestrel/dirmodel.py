@@ -23,6 +23,8 @@ and the folder is watched too. The list and thumbnail views simply never expand 
 """
 from __future__ import annotations
 
+import heapq
+import itertools
 import os
 import stat as _stat
 import threading
@@ -34,6 +36,7 @@ from PySide6.QtCore import (QAbstractTableModel, QDateTime, QDir, QFileInfo, QFi
 from .core import natural_key
 
 SYNC_BUDGET = 0.025      # seconds of listing allowed on the GUI thread before going async
+SLOW_BATCH_INTERVAL = 1.0   # s between two batches of a folder that is slow to read
 BATCH_INTERVAL = 0.25    # seconds between published batches while a big folder loads
 RESCAN_DELAY = 200       # ms to wait after a change notification before re-scanning
 COLUMNS = 7              # Name, Size, Type, Modified, Created, Folders, Files
@@ -116,6 +119,19 @@ def _stat_entry(de):
         return None
 
 
+def _first2(t):
+    """Sort key of a (key, uid, entry) triple: never compares the entries themselves."""
+    return t[0], t[1]
+
+
+class _Prepared:
+    """Entries of a big folder built and sorted by the scan thread."""
+    __slots__ = ("entries", "keyed", "spec", "show_hidden")
+
+    def __init__(self, entries, keyed, spec, show_hidden):
+        self.entries, self.keyed, self.spec, self.show_hidden = entries, keyed, spec, show_hidden
+
+
 class DirModel(QAbstractTableModel):
     """Flat model of the current folder: listing, sorting, watching, renaming, drag and drop."""
     directoryLoaded = Signal(str)
@@ -132,7 +148,10 @@ class DirModel(QAbstractTableModel):
         self._expanded: dict[str, Entry] = {} # path -> expanded folder (tree view)
         self._show_hidden = False
         self._gen = 0
-        self._uid = 0
+        # set by the view: True while rows must keep their selection (a reset would lose it;
+        # the selection lives in the view proxy, so persistentIndexList() here does not see it)
+        self.keeps_rows = None
+        self._uids = itertools.count(1)   # next() is atomic: the scan thread takes uids too
         self._sort_spec = (0, True, False, None)  # column, ascending, mixed, fuzzy scorer
         self.stats_get = lambda path: None    # folder stats lookup, set by the view (size sort)
         self.drop_handler = None              # callable(op, paths, dst) for drops
@@ -224,15 +243,36 @@ class DirModel(QAbstractTableModel):
                     return
                 s = _stat_entry(de)
                 if s is not None:
-                    raw.append((de.name, *s))
-                if time.perf_counter() - last > BATCH_INTERVAL:
+                    # the natural sort key too: computed here, not on the GUI thread
+                    raw.append((de.name, *s, natural_key(de.name)))
+                # a big folder is shown in one go at the end: each intermediate batch cost a
+                # full re-sort and view relayout (~0.2 s at 30,000 rows, the UI froze for up to
+                # 0.6 s). Only a slow folder (network, USB) shows what it has so far, now and then.
+                if time.perf_counter() - last > SLOW_BATCH_INTERVAL:
                     self._publish(gen, path, raw, False, False)
                     raw, last = [], time.perf_counter()
         except OSError:
             pass
         finally:
             it.close()
-        self._publish(gen, path, raw, True, False)
+        if gen != self._gen:
+            return
+        self._publish(gen, path, self._prepare(path, raw), True, False)
+
+    def _prepare(self, path: str, raw) -> "_Prepared":
+        """Scan thread: turn the last listed entries into Entry objects, sorted with the current
+        sort, so the GUI thread only merges them with the rows it already shows (building and
+        sorting 50,000 entries took ~0.15 s there)."""
+        entries = []
+        for t in raw:
+            e = Entry(t[0], os.path.join(path, t[0]), *t[1:5], next(self._uids))
+            e._nat = t[5]
+            entries.append(e)
+        spec, show_hidden = self._sort_spec, self._show_hidden
+        key = self._key_func()
+        keyed = sorted(((key(e), e.uid, e) for e in entries if show_hidden or not e.hidden),
+                       key=_first2, reverse=not spec[1])
+        return _Prepared(entries, keyed, spec, show_hidden)
 
     def _publish(self, gen, path, raw, final, rescan):
         """Send a batch to the GUI thread (ignored if the model was deleted meanwhile)."""
@@ -254,15 +294,19 @@ class DirModel(QAbstractTableModel):
                 self._all, self._rows, self._row_of = {}, [], {}
                 self.endResetModel()
             return
-        self._add_entries(raw)
+        if isinstance(raw, _Prepared):
+            self._add_prepared(raw)
+        else:
+            self._add_entries(raw)
         if final:
             self._scanning = False
-            self.directoryLoaded.emit(path)
+            # a little later, so the new rows are painted (laid out) first and the "loaded"
+            # work (current row, counts) runs in its own event, not in the same frozen frame
+            QTimer.singleShot(30, lambda g=gen: self._emit_loaded(g))
 
     def _new_entry(self, name, is_dir, is_link, size, mtime_ms) -> Entry:
         """Create an Entry for a name of the current folder."""
-        self._uid += 1
-        return Entry(name, os.path.join(self._root, name), is_dir, is_link, size, mtime_ms, self._uid)
+        return Entry(name, os.path.join(self._root, name), is_dir, is_link, size, mtime_ms, next(self._uids))
 
     def _visible(self, e: Entry) -> bool:
         """True if the entry is shown with the current hidden-files setting."""
@@ -274,13 +318,17 @@ class DirModel(QAbstractTableModel):
             return
         new = []
         for t in raw:
-            e = self._new_entry(*t)
+            e = self._new_entry(*t[:5])
+            if len(t) > 5:
+                e._nat = t[5]
             self._all[e.name] = e
             if self._visible(e):
                 new.append(e)
         if not new:
             return
-        if not self._rows:
+        if not self._rows or (len(new) > 2000 and not self._must_keep()):
+            # nothing shown yet, or many rows and no selection to keep: one reset is much
+            # cheaper for the proxy and the views than inserting then moving every row
             self.beginResetModel()
             self._rows = self._flatten()
             self._reindex()
@@ -292,6 +340,37 @@ class DirModel(QAbstractTableModel):
         self._reindex()
         self.endInsertRows()
         self._resort()
+
+    def _must_keep(self) -> bool:
+        """True if rows are selected (or otherwise referenced) and must not be reset."""
+        return bool(self.persistentIndexList()) or bool(self.keeps_rows and self.keeps_rows())
+
+    def _add_prepared(self, prep: "_Prepared"):
+        """Add entries built and sorted by the scan thread: merge them with the shown rows."""
+        if not prep.entries:
+            return
+        for e in prep.entries:
+            self._all[e.name] = e
+        if (prep.spec != self._sort_spec or prep.show_hidden != self._show_hidden or self._expanded
+                or self._must_keep()):
+            # the sort or the hidden files changed meanwhile, or rows must keep their selection
+            new = [e for e in prep.entries if self._visible(e)]
+            if not new:
+                return
+            first = len(self._rows)
+            self.beginInsertRows(QModelIndex(), first, first + len(new) - 1)
+            self._rows.extend(new)
+            self._reindex()
+            self.endInsertRows()
+            self._resort()
+            return
+        key = self._key_func()
+        shown = sorted(((key(e), e.uid, e) for e in self._rows), key=_first2, reverse=not prep.spec[1])
+        merged = heapq.merge(shown, prep.keyed, key=_first2, reverse=not prep.spec[1])
+        self.beginResetModel()
+        self._rows = [t[2] for t in merged]
+        self._reindex()
+        self.endResetModel()
 
     # ------------------------------------------------------------------ watching
     def _schedule_rescan(self, path: str):
@@ -413,8 +492,7 @@ class DirModel(QAbstractTableModel):
         if raw is None:
             return False
         for t in raw:
-            self._uid += 1
-            c = Entry(t[0], os.path.join(e.path, t[0]), *t[1:], self._uid, parent=e)
+            c = Entry(t[0], os.path.join(e.path, t[0]), *t[1:5], next(self._uids), parent=e)
             e.children[c.name] = c
         e.expanded = True
         self._expanded[e.path] = e
@@ -501,8 +579,7 @@ class DirModel(QAbstractTableModel):
         new = []
         for n, t in fresh.items():
             if n not in e.children:
-                self._uid += 1
-                c = Entry(n, os.path.join(e.path, n), *t[1:], self._uid, parent=e)
+                c = Entry(n, os.path.join(e.path, n), *t[1:5], next(self._uids), parent=e)
                 e.children[n] = c
                 if self._visible(c):
                     new.append(c)
@@ -688,13 +765,16 @@ class DirModel(QAbstractTableModel):
         """Items are selectable, draggable and renamable; folders and the root accept drops."""
         if not index.isValid():
             return _F_ROOT
-        r = index.row()
+        return self.flags_at(index.row(), index.column())
+
+    def flags_at(self, r: int, column: int):
+        """flags() of row r, column (also used by the view proxy, which skips mapToSource)."""
         rows = self._rows
         if not 0 <= r < len(rows):
             return _F_ITEM
         if rows[r].is_dir:
-            return _F_DIR_NAME if index.column() == 0 else _F_DIR_ITEM
-        return _F_NAME if index.column() == 0 else _F_ITEM
+            return _F_DIR_NAME if column == 0 else _F_DIR_ITEM
+        return _F_NAME if column == 0 else _F_ITEM
 
     def setData(self, index, value, role=Qt.EditRole):
         """Rename the entry (column 0, edit role)."""

@@ -4,8 +4,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import os
+import threading
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Slot
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QVBoxLayout)
@@ -74,6 +75,7 @@ class QuickPicker(QFrame):
                 QApplication.sendEvent(self.list, ev)
                 return True
             if k in (Qt.Key_Return, Qt.Key_Enter):
+                self.flush()
                 it = self.list.currentItem()
                 if it:
                     self._choose(it)
@@ -91,6 +93,12 @@ class QuickPicker(QFrame):
         self.close()
         self.on_choose(data)
 
+    def flush(self):
+        """Bring the results up to date with the typed text now (before Enter acts on them)."""
+        if self._t.isActive():
+            self._t.stop()
+            self.update_items(self.edit.text())
+
     def update_items(self, text): ...
     def on_choose(self, data): ...
     def on_enter_text(self, text): ...
@@ -99,11 +107,17 @@ class QuickPicker(QFrame):
 
 class GoToPicker(QuickPicker):
     """Instant "Go to" popup: searches the file index, completes typed paths,
-    and lists recent folders and bookmarks when empty."""
+    and lists recent folders and bookmarks when empty. The index search runs in a thread
+    (a short query over 400,000 paths can take ~0.1 s): typing never waits for it, and only
+    the answer to the latest text is shown."""
+    _found = Signal(int, str, list)
     def __init__(self, win: "MainWindow"):
         """Create the picker and follow the file index progress."""
         super().__init__(win, "Aller à… (nom de fichier ou de dossier, ou chemin)")
         self.win = win
+        self._search_gen = 0
+        self._searching = ""   # query of the search running in the background, if any
+        self._found.connect(self._show_found)
         win.index.progress.connect(self._progress)
         win.index.finished.connect(self._index_done)
 
@@ -121,10 +135,33 @@ class GoToPicker(QuickPicker):
         self.hint.setText(f"{n:,} éléments indexés ({state})   ·   Entrée : ouvrir   ·   Ctrl+Entrée : nouvel onglet"
                           .replace(",", " "))
 
+    def flush(self):
+        """Also wait for a background search still running for the current text."""
+        super().flush()
+        if self._searching:
+            text, self._searching = self._searching, ""
+            self._search_gen += 1
+            self._fill(self.win.index.search(text))
+
     def update_items(self, text):
         """List path completions, recent folders/bookmarks, or index matches for text."""
-        self.list.clear()
         text = text.strip()
+        self._search_gen += 1
+        self._searching = ""
+        if text and not text.startswith(("/", "~")):
+            gen = self._search_gen
+            self._searching = text
+            index = self.win.index
+
+            def run():
+                rows = index.search(text, stale=lambda: gen != self._search_gen)
+                try:
+                    self._found.emit(gen, text, rows)
+                except RuntimeError:   # picker deleted meanwhile
+                    pass
+            threading.Thread(target=run, daemon=True).start()
+            return
+        self.list.clear()
         rows: list[tuple[str, bool]] = []
         if text.startswith(("/", "~")):
             p = os.path.expanduser(text)
@@ -145,8 +182,19 @@ class GoToPicker(QuickPicker):
                 if p not in seen and os.path.isdir(p):
                     seen.add(p)
                     rows.append((p, True))
-        else:
-            rows = self.win.index.search(text)
+        self._fill(rows, clear=False)
+
+    @Slot(int, str, list)
+    def _show_found(self, gen, text, rows):
+        """Show a background search result, if it answers the latest text."""
+        if gen == self._search_gen:
+            self._searching = ""
+            self._fill(rows)
+
+    def _fill(self, rows, clear=True):
+        """Show rows of (path, is_dir)."""
+        if clear:
+            self.list.clear()
         for path, is_dir in rows:
             name = os.path.basename(path.rstrip("/")) or path
             it = QListWidgetItem(icon_for(path, is_dir), f"{name}     {pretty_path(os.path.dirname(path))}")

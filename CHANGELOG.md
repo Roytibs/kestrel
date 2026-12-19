@@ -5,6 +5,14 @@ AppImages; their individual changes were not recorded. This history starts when 
 brought into a local repository.
 
 ## Unreleased
+- Big folders open with much shorter pauses (60,000 entries: Détails 590 → ~200 ms, list and
+  icons 230 → ~70 ms). The scan thread now builds, keys and sorts the entries and the UI only
+  merges them in one reset (no more per-batch re-sort; a slow folder still shows what it has
+  every second); the view proxy answers flags() itself while nothing is filtered; the
+  "loaded" work runs after the rows are painted. A selection made during the load is kept.
+- "Aller à" searches the index in a background thread: typing never waits, a superseded search
+  stops early, and Enter first brings the results up to date. Ranking 20,000 hits for a
+  one-letter query went from ~120 ms to ~35 ms (natural order only among the best scores).
 - The theme changes at once (Options → Apparence, or the palette), without a restart: icons
   are drawn by an engine that follows the current theme (look._ThemedEngine).
 - Properties of several items: the Permissions tab shows "Mixte (inchangé)" where they differ
