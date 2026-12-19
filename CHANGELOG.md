@@ -4,7 +4,11 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
-## Unreleased
+## 1.5.21 — 2026-12-19
+
+First version published as a GitHub release, with an AppImage built from scratch
+(tools/build_appimage.sh).
+
 - Tests run on GitHub Actions at every push and pull request (Python 3.9 and 3.13, PySide6-
   Essentials from PyPI, Qt offscreen); tools/run_tests.sh runs every suite locally the same way.
 - Closing the window during a file operation asks whether to cancel it; if so it is cancelled

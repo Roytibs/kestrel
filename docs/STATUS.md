@@ -12,7 +12,7 @@ installed; `tools/build_appimage.sh` builds one when a release is wanted.
 - **1.5.16 → 1.5.20.** Developed locally with Claude Code and released as repacked AppImages:
   window chrome, tabs, icon, custom folder model (`DirModel`) for fast large folders.
 - **1.5.18.** Code published to Git for the first time, documented in English.
-- **After 1.5.20 (unreleased).**
+- **1.5.21** (2026-12-19), the first GitHub release, its AppImage built from scratch:
   - Rounded window and tabs.
   - Tree view.
   - File Pilot–style view levels, with animated transitions.
@@ -25,6 +25,11 @@ installed; `tools/build_appimage.sh` builds one when a release is wanted.
   - Customisable shortcuts.
   - `app.py` split into modules.
   - AppImage built from scratch.
+  - Options window, short main menu, switches in the menus, live theme switch.
+  - Transfer window (speed, time left, pause), clean cancel on close.
+  - Shorter pauses on big folders, "Go to" in the background.
+  - Every matching line in the search in contents.
+  - `app.py` and `folderview.py` split further; tests on GitHub Actions (Python 3.9 and 3.13).
 
 ## What works
 
@@ -36,7 +41,8 @@ Everything in the README's feature list is implemented and in daily use. The hea
 - file operations;
 - tab and rename behaviour;
 - previews and the search in contents;
-- the shortcut editor.
+- the shortcut editor;
+- the Options window and the main menu.
 
 ## Known issues
 
