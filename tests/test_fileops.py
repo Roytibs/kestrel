@@ -1,0 +1,100 @@
+"""File operations in the background: copy with byte progress, cancel in the middle of a large
+file, move within and across filesystems, trash, permanent delete, refused trash, and a UI that
+never freezes meanwhile. Run: QT_QPA_PLATFORM=offscreen python3 tests/test_fileops.py"""
+import os, sys, tempfile, time, shutil
+tmp = tempfile.mkdtemp(dir=os.path.expanduser("~/.cache"))   # same disk as HOME (real rename), own trash inside
+other = tempfile.mkdtemp()   # usually another filesystem (tmpfs): move = copy + delete
+os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache",
+                  XDG_DATA_HOME=tmp + "/.local/share", KESTREL_INDEX_ROOTS=tmp)
+os.makedirs(tmp + "/.local/share")
+A = os.path.join(tmp, "A"); B = os.path.join(tmp, "B"); os.makedirs(A); os.makedirs(B)
+with open(os.path.join(A, "gros.bin"), "wb") as f: f.truncate(0); f.write(os.urandom(1 << 20) * 600)   # 600 Mo
+big = os.path.join(A, "arbre")
+for i in range(40):
+    d = os.path.join(big, f"d{i}"); os.makedirs(d)
+    for j in range(250): open(os.path.join(d, f"f{j}"), "w").write("x" * 100)       # 10 000 fichiers
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtCore import QSettings, QTimer, QElapsedTimer
+app = QApplication([]); app.setApplicationName("Kestrel"); app.setOrganizationName("Kestrel")
+import kestrel.app as K; from kestrel import look
+K.apply_theme(app, True); look.init_special_dirs()
+QSettings("Kestrel", "Kestrel").setValue("noInstallPrompt", True)
+QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.Yes)
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+w = K.MainWindow([A]); w.resize(900, 500); w.show()
+fails = []
+def check(label, ok):
+    print(("OK  " if ok else "FAIL"), label); ok or fails.append(label)
+# horloge : la plus longue pause de la boucle d'événements (un minuteur de 5 ms qui note ses retards)
+gap = [0.0]; last = [time.perf_counter()]
+def beat():
+    now = time.perf_counter(); gap[0] = max(gap[0], now - last[0]); last[0] = now
+hb = QTimer(); hb.timeout.connect(beat); hb.start(5)
+def run_until(cond, timeout=60):
+    end = time.perf_counter() + timeout
+    while time.perf_counter() < end and not cond():
+        app.processEvents(); time.sleep(0.002)
+def busy(): return bool(w._workers)
+run_until(lambda: False, 1.0)
+v = w.view()
+def op(label, fn, cond_done=lambda: not busy(), timeout=60):
+    gap[0] = 0; last[0] = time.perf_counter()
+    t0 = time.perf_counter(); fn(); call = time.perf_counter() - t0
+    run_until(lambda: False, 0.05); run_until(cond_done, timeout)
+    print(f"     {label} : appel {1000*call:.0f} ms, pause max de l'interface {1000*gap[0]:.0f} ms, durée {time.perf_counter()-t0:.1f} s")
+    return gap[0]
+# 1. copie annulée au milieu d'un gros fichier
+def start_copy():
+    w.run_op("copy", [os.path.join(A, "gros.bin")], B)
+    worker = w._workers[-1][1]
+    def cancel():
+        if worker._done_bytes > 50 << 20: worker.cancelled = True
+        else: QTimer.singleShot(5, cancel)
+    QTimer.singleShot(5, cancel)
+    start_copy.worker = worker
+op("copie annulée", start_copy)
+wk = start_copy.worker
+check(f"annulation en plein fichier (arrêtée à {wk._done_bytes >> 20} Mo sur 600)", wk._done_bytes < 590 << 20)
+check("pas de fichier partiel laissé", not os.listdir(B))
+# 2. copie complète, progression par octets
+prog = []
+def full_copy():
+    w.run_op("copy", [os.path.join(A, "gros.bin")], B); w._workers[-1][1].progress.connect(lambda i, n, s: prog.append(i))
+g = op("copie 600 Mo", full_copy)
+check("copie complète identique", os.path.getsize(os.path.join(B, "gros.bin")) == 600 << 20)
+check(f"progression par octets ({len(set(prog))} valeurs distinctes)", len(set(prog)) > 20)
+check("interface fluide pendant la copie (< 100 ms)", g < 0.1)
+# 3. déplacement vers un autre disque (copie + suppression)
+g = op("déplacement entre disques", lambda: w.run_op("move", [os.path.join(B, "gros.bin")], other))
+check("déplacé entre disques", os.path.exists(os.path.join(other, "gros.bin")) and not os.path.exists(os.path.join(B, "gros.bin")))
+# 4. déplacement sur le même disque (renommage)
+g = op("déplacement même disque", lambda: w.run_op("move", [big], B))
+check("déplacé sur le même disque", os.path.isdir(os.path.join(B, "arbre")) and not os.path.exists(big))
+# 5. corbeille d'un gros dossier
+v.navigate(B); run_until(lambda: False, 0.5)
+g = op("corbeille 10 000 fichiers", lambda: w.run_op("trash", [os.path.join(B, "arbre")]))
+check("mis à la corbeille", not os.path.exists(os.path.join(B, "arbre"))
+      and os.path.isdir(os.path.join(tmp, ".local/share/Trash/files/arbre")))
+check("interface fluide pendant la mise à la corbeille (< 100 ms)", g < 0.1)
+# 6. suppression définitive du même dossier
+trashed = os.path.join(tmp, ".local/share/Trash/files/arbre")
+g = op("suppression 10 000 fichiers", lambda: w.run_op("delete", [trashed]))
+check("supprimé définitivement", not os.path.exists(trashed))
+check("interface fluide pendant la suppression (< 100 ms)", g < 0.1)
+# 7. ce qui ne peut pas aller à la corbeille est proposé en suppression définitive
+os.remove(os.path.join(other, "gros.bin"))
+ro = os.path.join(B, "refus.txt"); open(ro, "w").close()
+from PySide6.QtCore import QFile
+QFile.moveToTrash = staticmethod(lambda p: False)       # la corbeille refuse
+asked = []
+QMessageBox.question = staticmethod(lambda *a, **k: (asked.append(1), QMessageBox.Yes)[1])
+g = op("corbeille refusée", lambda: w.run_op("trash", [ro]), lambda: not busy() and not os.path.exists(ro), timeout=10)
+check("corbeille refusée : question posée puis suppression définitive", bool(asked) and not os.path.exists(ro))
+# 8. menu contextuel sans attendre kdeconnect-cli
+t0 = time.perf_counter(); w._kdeconnect_devices(); dt = time.perf_counter() - t0
+check(f"liste KDE Connect lue sans attendre ({1000*dt:.1f} ms)", dt < 0.05)
+shutil.rmtree(tmp, ignore_errors=True)
+shutil.rmtree(other, ignore_errors=True)
+print("TOUS LES TESTS OK" if not fails else "ÉCHEC")
+sys.exit(1 if fails else 0)

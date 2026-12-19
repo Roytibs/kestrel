@@ -1,92 +1,81 @@
 # Project status — December 2026
 
-**Version 1.5.20.** Installed and used by its author as an AppImage.
+**Version 1.5.20** plus the unreleased changes in [CHANGELOG.md](../CHANGELOG.md). Its author
+uses it daily from the sources, through a `kestrel-dev` launcher (`python3 -m kestrel` with
+`PYTHONPATH` pointing at `src/`), so every change is live at the next start. No AppImage is
+installed; `tools/build_appimage.sh` builds one when a release is wanted.
 
 ## History
 
 - **Up to 1.5.15.** Developed in the claude.ai web environment and released as AppImages.
   Individual changes were not recorded.
-- **1.5.16 → 1.5.18.** Developed locally with Claude Code:
-  - title-bar button alignment;
-  - tab close glyph;
-  - closing the last tab closes the window;
-  - clicking a tab activates its pane in split view;
-  - new application icon.
-  
-  See [CHANGELOG.md](../CHANGELOG.md).
-- **1.5.18.** Code published to Git for the first time. All docstrings translated to or
-  written in English, and the repository documented.
+- **1.5.16 → 1.5.20.** Developed locally with Claude Code and released as repacked AppImages:
+  window chrome, tabs, icon, custom folder model (`DirModel`) for fast large folders.
+- **1.5.18.** Code published to Git for the first time, documented in English.
+- **After 1.5.20 (unreleased).**
+  - Rounded window and tabs.
+  - Tree view.
+  - File Pilot–style view levels, with animated transitions.
+  - Filter letters highlighted.
+  - File operations in the background, with byte progress and cancel.
+  - Behaviour fixes: split-view tab closing, reopened-tab history, batch rename, index rules.
+  - Tree polish.
+  - Richer inspector previews.
+  - Search in file contents.
+  - Customisable shortcuts.
+  - `app.py` split into modules.
+  - AppImage built from scratch.
 
 ## What works
 
-Everything listed in the README's feature list is implemented and in daily use. The
-headless smoke test (`tests/test_app.py`) covers:
-
-- filtering, sorting and "Go to";
-- tabs and split view;
-- batch rename;
-- archives;
-- devices (with fake `lsblk` / `udisksctl`);
-- the sidebar;
-- the inspector.
+Everything in the README's feature list is implemented and in daily use. The headless tests
+(see the README) cover:
+- the application as a whole, which includes filtering, sorting, "Go to", tabs and split view, batch rename, archives, devices with fake tools, the sidebar and the inspector;
+- the folder model;
+- the tree view and view levels;
+- file operations;
+- tab and rename behaviour;
+- previews and the search in contents;
+- the shortcut editor.
 
 ## Known issues
 
-### Tests
-- `QTest.qWait` keeps the Python GIL while it waits, so worker threads barely run during it
-  (about 100× slower than under the real event loop). Tests that wait for background work must
-  use a wait that releases the GIL (see `tests/test_dirmodel.py`).
-- Folders of tens of thousands of entries still freeze the UI for up to ~0.5 s while the last
-  batch is merged and re-sorted.
-
 ### Behaviour
-- In split view, closing the last tab of the **left** pane does nothing. The right pane
-  closes the split in the same situation. A possible improvement: move the right pane's tabs
-  to the left and close the split.
 - The theme, GPU rendering and native title bar settings only take effect after a restart.
-- A reopened tab (Ctrl+Shift+T) loses its back/forward history, and the closed-tab list has
-  no size limit.
 - With multiple items selected, the Permissions tab shows the first item's mode and applies it
   to all of them. Folders and files are treated the same.
-- Batch rename with no selection includes hidden files even when they are hidden in the view.
 - The tab drag MIME data only contains pane and index numbers. A tab dropped from another
   Kestrel window would be read incorrectly.
+- Some tooltips and messages that name a shortcut keep the default one after it is changed
+  (the menus and the palette show the real one).
 
 ### Possible UI freezes
-- Each folder change costs a fixed ~35–45 ms even for tiny folders (rows are painted about
-  four times while the view settles, and the proxy's data cache is cleared on every model
-  signal).
-- Deleting permanently (`shutil.rmtree`) and moving to the trash run on the UI thread.
-- Building the context menu calls `kdeconnect-cli` (timeout 1.5 s).
+- Folders of tens of thousands of entries can still freeze the UI for up to ~0.5 s while the
+  last batch is merged and re-sorted.
+- Each folder change costs ~20 ms for a screenful of rows (the first paint computes every cell).
 - The "Go to" search runs on the UI thread. It is fast in practice, but has no upper bound.
-- Copies can only be cancelled between files, not in the middle of a large file.
+
+### Tests
+- `QTest.qWait` keeps the Python GIL while it waits, so worker threads barely run during it.
+  Tests that wait for background work use a wait that sleeps between event-loop passes.
 
 ### Code health
-- `SKIP_DIRS` in `core.py` and `SKIP` in `indexer.py` are duplicated and differ.
-  - Both skip any folder named `dev`, `run`, `sys`, `proc` or `snap` at any depth, so for
-    example `~/dev` is never indexed.
-  - `".local/share/Trash"` can never match, because only single folder names are compared.
-- View mode numbering differs between `set_mode` (0 details, 1 thumbnails, 2 list) and
-  `mode_of` (0 details, 1 list, 2 grid).
-- `_show_results` decides whether to hide a toast by matching French text prefixes. This is
-  fragile.
+- `folderview.py` (~1,500 lines) and `app.py` (~1,600, mostly `MainWindow`) are still large.
 - Thumbnail jobs ignore unexpected exceptions, so such a file stays "pending" forever.
   Failed thumbnails are never retried during a session.
 - `devices.py` and `archive.py` import `properties.clean_env` lazily. That helper belongs in
   `core.py`.
 - Tar extraction uses `filter="data"`, which needs Python 3.12+ (or a recent 3.8–3.11
   patch release), although `pyproject.toml` allows ≥ 3.9.
-- The `.dist-info` folder in the AppImage still reports version 1.0.0 (only metadata; the app
-  shows the right version).
 
 ### Packaging
-- Nothing can build an AppImage from scratch yet (see [BUILDING.md](BUILDING.md)). Each release
-  repacks the previous one.
+- The AppImage uses PySide6-Essentials from PyPI: a PDF shows as an image of its first page
+  (no QtPdf module in the pip wheels) and there is no audio player (see
+  [BUILDING.md](BUILDING.md)).
 
 ## Ideas
 
-- An i18n layer (English UI), with French kept as a translation.
-- An AppImage build from scratch, for example with `python-appimage` and the recipe in
-  `recipe/`.
-- Run the smoke test in CI once it is isolated from the host.
-- Split `app.py` (~4,200 lines) into modules: views, pane, sidebar, popups, main window.
+- An English UI: an i18n layer with French kept as a translation. Around 600–700 strings,
+  several with French plurals built in f-strings.
+- Run the tests in CI.
+- Content search: show every matching line of a file, not only the first.

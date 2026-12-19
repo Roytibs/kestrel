@@ -21,13 +21,16 @@ interface is in French.
 - **Instant "Go to"** (Ctrl+P). Fuzzy search over an index of your home folder and mounted
   volumes. A background process builds the index.
 - **Command palette** (Ctrl+Shift+P). Every action with its shortcut, fuzzy-searchable.
-- **Views.** Details, list and thumbnails. One zoom level (Ctrl+wheel) switches between them
-  continuously.
+- **Views.** Details, tree (expandable folders), list and icons. One zoom level (Ctrl+wheel)
+  goes through them, with an animated morph between layouts.
 - **Folder sizes and item counts** in the details view, computed in the background.
 - **Inspector panel** (Space), on the right or at the bottom. Shows metadata and previews
-  images (zoom, fullscreen), text, folder contents and video thumbnails.
+  images (zoom, fullscreen), text and code (syntax colouring), PDF pages, audio (play / seek),
+  folder contents and video thumbnails.
 - **Filtering.** Type anywhere to filter the current folder; Ctrl+Shift+F searches subfolders
-  too.
+  too, Ctrl+Alt+F searches inside the files (with ripgrep when installed), showing the matching
+  line and jumping to it in the inspector.
+- **Customisable shortcuts** (menu → Réglages → Raccourcis clavier…), with conflict checks.
 - **Batch rename** with templates (`{nom}`, `{ext}`, `{n}`, `{date}`, `{dossier}`). It works in
   two passes so names can be swapped, and rolls back on error.
 - **Archives.** Compress to zip, tar.gz, tar.xz or 7z. Extract zip and tar natively, other
@@ -81,12 +84,13 @@ Kestrel runs these external tools when they are installed:
 ## AppImage
 
 Releases are distributed as `Kestrel-<version>-x86_64.AppImage` (embedded Python 3.12 and
-PySide6). On first launch from an AppImage, Kestrel offers to install itself into
+PySide6-Essentials; the AppImage shows a PDF as an image of its first page and has no audio
+player, see [docs/BUILDING.md](docs/BUILDING.md)). On first launch from an AppImage, Kestrel offers to install itself into
 `~/.local` (desktop entry, icons and a `kestrel` launcher). An AppImage manager such as Shelly
 works as well.
 
-To build a new AppImage from the current sources, see
-[docs/BUILDING.md](docs/BUILDING.md).
+To build one from the current sources: `tools/build_appimage.sh` (details in
+[docs/BUILDING.md](docs/BUILDING.md)).
 
 ## Tests
 
@@ -94,6 +98,10 @@ To build a new AppImage from the current sources, see
 QT_QPA_PLATFORM=offscreen python3 tests/test_app.py       # whole application
 QT_QPA_PLATFORM=offscreen python3 tests/test_dirmodel.py  # folder model
 QT_QPA_PLATFORM=offscreen python3 tests/test_tree.py      # tree view, view levels
+QT_QPA_PLATFORM=offscreen python3 tests/test_fileops.py   # copy, move, trash, delete
+QT_QPA_PLATFORM=offscreen python3 tests/test_behaviour.py # tabs, batch rename, index rules
+QT_QPA_PLATFORM=offscreen python3 tests/test_previews_search.py  # previews, search in contents
+QT_QPA_PLATFORM=offscreen python3 tests/test_shortcuts.py # shortcut editor
 ```
 
 The tests run headless in a temporary `HOME`. `test_app.py` uses fake `lsblk` and
@@ -103,19 +111,28 @@ The tests run headless in a temporary `HOME`. `test_app.py` uses fake `lsblk` an
 
 ```
 src/kestrel/        the application (Python package)
-  app.py            main window, panes and tabs, views, sidebar, palette, "Go to"
+  app.py            main window: actions, menus, file operations, session, entry point
+  folderview.py     one folder tab: filter proxy, views, recursive and content search
+  tabs.py           a pane: tab bar, tab drag and drop
+  sidebar.py        places, bookmarks, drives, devices, tags
+  pickers.py        "Go to" picker and command palette
+  pathbar.py        breadcrumb / editable address bar
+  transition.py     animated morph between view levels
+  widgets.py        small shared widgets (window corners and controls, header bars…)
   dirmodel.py       folder model: background listing, sorting, watching, rename, drag and drop
   look.py           theme palette, SVG icons, stylesheet, thumbnails, delegates, smooth scrolling
   core.py           UI-independent logic: utilities, file index, file operations, batch rename, install
   indexer.py        standalone indexer process for "Go to"
   inspector.py      inspector / preview panel
+  previews.py       code highlighting, PDF and audio previews
+  shortcuts.py      customisable shortcuts and their editor
   properties.py     properties dialog, "Open with", MIME associations
   devices.py        drives: lsblk, UDisks2 mount/unmount/eject/format
   archive.py        compression and extraction
   tags.py           extended-attribute tags
 recipe/             AppImage metadata (desktop file, AppStream, icon, entry point)
-tools/              AppImage repacking, icon rendering, screenshot scripts
-tests/              headless tests (application, folder model, tree view)
+tools/              AppImage build and repacking, icon rendering, screenshot scripts
+tests/              headless tests
 docs/               architecture, design decisions, status, build notes
 ```
 

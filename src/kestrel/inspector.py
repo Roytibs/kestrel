@@ -6,7 +6,7 @@ import os
 import stat
 
 from PySide6.QtCore import QEvent, QFileInfo, QMimeDatabase, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImageReader, QPainter, QPixmap
+from PySide6.QtGui import QColor, QFont, QImageReader, QPainter, QPixmap, QTextCursor
 from PySide6.QtWidgets import (QBoxLayout, QDialog, QFrame, QGraphicsPixmapItem,
                                QGraphicsScene, QGraphicsView, QGridLayout,
                                QHBoxLayout, QLabel, QListWidget, QListWidgetItem,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QBoxLayout, QDialog, QFrame, QGraphicsPixmapItem,
                                QVBoxLayout, QWidget)
 
 from .core import human_size, natural_key
+from .previews import AudioPreview, CodeHighlighter, PdfPreview, language_of
 from .look import T, VIDEO_EXTS, draw_preview, ext_of, icon_for, services, smooth, ui_icon
 
 
@@ -168,9 +169,15 @@ class Inspector(QFrame):
         smooth(self.text)
         self.big = QLabel()
         self.big.setAlignment(Qt.AlignCenter)
+        self._highlighter = None
+        self.find_text = ""   # set by the window during a search in contents: jump to it
+        # PDF pages and an audio player, when QtPdf / QtMultimedia are installed
+        self.pdf = PdfPreview() if PdfPreview else None
+        self.audio = AudioPreview() if AudioPreview else None
         self.stack = QStackedWidget()
-        for w in (self.viewer, self.text, self.listing, self.big):
-            self.stack.addWidget(w)
+        for w in (self.viewer, self.text, self.listing, self.big, self.pdf, self.audio):
+            if w is not None:
+                self.stack.addWidget(w)
 
         # --- infos
         self.info = QWidget()
@@ -295,6 +302,10 @@ class Inspector(QFrame):
         """Build the metadata rows and pick the preview for the current path."""
         path = self._path
         self._image_path = None
+        if self.audio is not None and self.audio.player.source().toLocalFile() != path:
+            self.audio.stop()   # another selection: the sound stops
+        if self.pdf is not None and self.stack.currentWidget() is self.pdf:
+            self.pdf.clear()
         if not path or not os.path.lexists(path):
             self.title.setText("Aucune sélection")
             self._set_rows([])
@@ -340,6 +351,12 @@ class Inspector(QFrame):
             self.stack.setCurrentWidget(self.listing)
             self._image_tools(False)
             return
+        if self.pdf is not None and mt.name() == "application/pdf" and self.pdf.load(path):
+            rows.insert(3, ("Pages", str(self.pdf.pages())))
+            self._set_rows(rows)
+            self._image_tools(False)
+            self.stack.setCurrentWidget(self.pdf)
+            return
         fmt = bytes(QImageReader.imageFormat(path)).decode()
         if fmt:
             r = QImageReader(path)
@@ -357,8 +374,13 @@ class Inspector(QFrame):
                 self.stack.setCurrentWidget(self.viewer)
                 self._image_tools(True)
                 return
-        self._set_rows(rows)
         self._image_tools(False)
+        if self.audio is not None and mt.name().startswith("audio/"):
+            self._set_rows(rows)
+            self.audio.load(path, icon_for(path, False).pixmap(96, 96))
+            self.stack.setCurrentWidget(self.audio)
+            return
+        self._set_rows(rows)
         if stat.S_ISREG(st.st_mode):
             try:
                 with open(path, "rb") as fh:
@@ -368,7 +390,17 @@ class Inspector(QFrame):
             if data and b"\x00" not in data[:8192]:
                 txt = data.decode("utf-8", errors="replace")
                 if txt.count("�") < max(8, len(txt) // 50):
+                    if self._highlighter is not None:
+                        self._highlighter.setDocument(None)
+                        self._highlighter = None
                     self.text.setPlainText(txt)
+                    lang = language_of(path, txt[:200].split("\n", 1)[0])
+                    if lang and len(txt) < 200_000:
+                        self._highlighter = CodeHighlighter(self.text.document(), lang)
+                    if self.find_text and self.text.find(self.find_text):
+                        self.text.centerCursor()   # found text selected and in view
+                    else:
+                        self.text.moveCursor(QTextCursor.Start)
                     self.stack.setCurrentWidget(self.text)
                     return
         if ext_of(path) in VIDEO_EXTS and services()["thumbs"].can_preview(path):

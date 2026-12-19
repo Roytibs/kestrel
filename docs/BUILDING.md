@@ -19,7 +19,25 @@ usr/python/lib/python3.12/site-packages/kestrel/   the application
 usr/share/icons/hicolor/{256x256,scalable}/apps/kestrel.{png,svg}
 ```
 
-### Repacking a previous release (current method)
+### Building from scratch (current method)
+
+```sh
+tools/build_appimage.sh [OUTPUT_DIR]     # → OUTPUT_DIR/Kestrel-<version>-x86_64.AppImage
+```
+
+It runs [python-appimage](https://github.com/niess/python-appimage) (installed in a throwaway
+virtualenv unless already on `PATH`) with the files in `recipe/`: a manylinux CPython 3.12,
+PySide6-Essentials from PyPI, and the `kestrel` package built from the checkout. It needs
+network access (the base Python AppImage, appimagetool and the wheels) and takes well under a
+minute once downloaded. The result is about 96 MB.
+
+What the AppImage lacks, compared with the distribution's PySide6:
+- **PDF pages**: the pip wheels have no QtPdf Python module. Qt's PDF image plugin is in
+  Essentials, so the inspector shows the first page as an image.
+- **Audio player**: QtMultimedia is in PySide6-Addons, which would add 37 MB. Add
+  `PySide6-Addons` to the requirements written by the script to include it.
+
+### Repacking a previous release
 
 The first AppImages were built in the claude.ai web environment, and that pipeline is not
 reproducible locally. Releases only change the `kestrel` package and the icons, so a new
@@ -45,15 +63,12 @@ Keep at least one AppImage around as the base. If the bundled Python or PySide6 
    release to `recipe/kestrel.appdata.xml`.
 2. Update `CHANGELOG.md`.
 3. If the icon changed, run `python3 tools/render_icon.py` to regenerate the PNGs.
-4. Build with `tools/repack_appimage.sh`.
+4. Build with `tools/build_appimage.sh`.
 5. Check it: `./Kestrel-X-x86_64.AppImage --appimage-extract` and compare it with `src/`, then
    run it once with `QT_QPA_PLATFORM=offscreen` to check that it starts.
 
-### Building from scratch (not yet done)
+### The recipe
 
-`recipe/` contains the files for a
-[python-appimage](https://github.com/niess/python-appimage) recipe: `entrypoint.sh`,
-`requirements.txt`, the desktop file, the AppStream metadata and the icon. Something like
-`python-appimage build app -p 3.12 recipe` should work but hasn't been tested. Before that,
-`requirements.txt` must point at a wheel built from this repository, or at the repository
-itself.
+`recipe/` holds the python-appimage recipe: `entrypoint.sh`, `requirements.txt`, the desktop
+file, the AppStream metadata and the icon. `tools/build_appimage.sh` copies it and adds this
+checkout to `requirements.txt`, since the recipe alone only lists PySide6.

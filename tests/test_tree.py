@@ -108,6 +108,32 @@ shown = v.proxy.rowCount()
 v.filter.setText("f"); wait(300)
 check("filtre : vue redessinée quand seules les lettres en bleu changent", _PaintSpy.n > 0 and v.proxy.rowCount() >= shown)
 v.tree.viewport().removeEventFilter(_spy); v.filter.setText(""); wait(200)
+# compteurs, dossiers dépliés mémorisés, dépôt sur un sous-dossier déplié
+v.navigate(D); v.set_level(10); wait(400)
+def row_named(name):
+    for r in range(v.proxy.rowCount()):
+        i = v.proxy.index(r, 0)
+        if v.model.entry(v.proxy.mapToSource(i)).name == name:
+            return i
+v._expanded_memory.clear(); v.model.collapse_all(); wait(200)
+before = sum(v._totals)
+v.toggle_expand(row_named("Factures")); wait(200)
+check("compteurs mis à jour en dépliant", sum(v._totals) > before)
+v.toggle_expand(row_named("2026")); wait(200)
+v.navigate(os.path.join(D, "Photos")); wait(300)
+v.back(); wait(400)
+check("dossiers dépliés retrouvés en revenant", "    janvier.pdf" in names())
+v.set_level(0); wait(300); v.set_level(10); wait(400)
+check("dossiers dépliés retrouvés en revenant à l'Arbre", "    janvier.pdf" in names())
+from PySide6.QtCore import QMimeData, QUrl
+loose = os.path.join(tmp, "à-ranger.pdf"); open(loose, "w").write("x")
+md = QMimeData(); md.setUrls([QUrl.fromLocalFile(loose)])
+dst_i = v.proxy.mapToSource(row_named("2025"))
+ok = v.model.dropMimeData(md, Qt.MoveAction, -1, -1, dst_i)
+end = time.perf_counter() + 5
+while time.perf_counter() < end and not os.path.exists(os.path.join(D, "Factures", "2025", "à-ranger.pdf")):
+    app.processEvents(); time.sleep(0.01)
+check("dépôt sur un sous-dossier déplié", ok and os.path.exists(os.path.join(D, "Factures", "2025", "à-ranger.pdf")))
 # lettres du filtre à surligner
 from kestrel.core import fuzzy_positions
 check("surlignage : sous-chaîne", fuzzy_positions("fac", "Factures") == [0, 1, 2])

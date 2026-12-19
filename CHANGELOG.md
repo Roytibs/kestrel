@@ -5,6 +5,54 @@ AppImages; their individual changes were not recorded. This history starts when 
 brought into a local repository.
 
 ## Unreleased
+- Tree view: the folder and file counters include the rows of unfolded folders, and follow
+  them as folders are unfolded or folded.
+- Tree view: unfolded subfolders are remembered per folder (50 folders per tab) and unfolded
+  again when coming back to the folder, or back to the tree view.
+- Tree view: dragging files over a folder highlights its whole row, unfolded subfolders
+  included, instead of Qt's thin drop line.
+- Fixed: leaving the tree view could keep the rows of unfolded folders when the model's row
+  count changed (collapse_all now removes each subtree with removeRows).
+- Inspector: syntax colouring for code and configuration files (Python, C/C++, Rust, Go,
+  JS/TS, Java/Kotlin, shell, SQL, CSS, JSON, YAML, INI/TOML, XML/HTML, Markdown), scrollable
+  PDF pages with the page count (QtPdf), and an audio player with seek bar (QtMultimedia),
+  which stops when the selection changes. Without those modules the plain previews remain.
+- Search in file contents (Ctrl+Alt+F, or the button next to the recursive filter): lists the
+  files containing the text with the matching line, case-insensitive unless the text has a
+  capital letter. Uses ripgrep when installed, otherwise reads the files (binary files, files
+  over 20 MB and the folders the index skips are left out). The inspector jumps to the match.
+- Customisable keyboard shortcuts (menu → Réglages → Raccourcis clavier…): every action, its
+  shortcut and its other built-in ones, conflicts shown and refused, reset to defaults. Only
+  the changed actions are stored. The tab menu shows the shortcuts actually set.
+- `app.py` split into modules: folderview, tabs, sidebar, pickers, pathbar, transition,
+  widgets (no change of behaviour).
+- `tools/build_appimage.sh` builds the AppImage from scratch with python-appimage (no previous
+  release needed).
+- View mode numbering is the same everywhere (0 details, 1 tree, 2 list, 3 icons).
+- The search messages go away with the search results through a flag, not by matching their
+  French text.
+- tests/test_previews_search.py, tests/test_shortcuts.py; tree checks added to test_tree.py.
+- Split view: closing the last tab of the left pane moves the right pane's tabs (with their
+  history) to the left and closes the split, like closing the right pane's last tab.
+- Ctrl+Shift+T restores the reopened tab's back/forward history; the closed-tab list keeps the
+  last 25.
+- Batch rename with no selection leaves out hidden files when they are hidden in the view.
+- "Go to" index: one exclusion rule for the indexer process and its thread fallback
+  (`indexer.skip_dir`). System folders (proc, sys, dev, run, snap) are skipped only at the
+  root of the filesystem, so ~/dev is indexed; the home trash and other disks' .Trash-*
+  folders are skipped by their real path.
+- tests/test_behaviour.py.
+- Moving to the trash and deleting permanently run in the background with a progress dialog
+  (only shown after 0.4 s), like copies; a trash that refuses still offers permanent deletion.
+- Copies and moves report progress by bytes and can be cancelled in the middle of a large file;
+  the partial copy is removed. Moves across filesystems copy in chunks too.
+- Fixed: closing the progress dialog at the end counted as a cancel (QProgressDialog emits
+  canceled on close), which skipped the "delete permanently?" question.
+- The KDE Connect device list for the Share menu is read in the background (at startup, then
+  every 30 s at most) instead of blocking the context menu for up to 1.5 s.
+- Changing folder costs about 40 % less: the folder proxy answers the roles it never provides,
+  and its constant colours and alignments, without computing or caching them.
+- tests/test_fileops.py.
 - Tree view: the "Nom" column title moves right with the names (by the arrow column), so it
   stays aligned with them.
 - Short vertical bars between column headers (details view and search results), and a

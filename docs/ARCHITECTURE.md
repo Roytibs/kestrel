@@ -18,7 +18,25 @@ main()  ──► MainWindow
 
 ## Modules
 
-### `app.py` — window and views (~4,200 lines)
+### Window and views
+
+The window and its views were one `app.py` until December 2026. They are now split into
+modules by part, without behaviour changes:
+
+| Module | Contents |
+|---|---|
+| `folderview.py` | `FolderProxy`, `FastTree`, the result list classes, `ViewLevelPopup`, `FolderView` |
+| `tabs.py` | `Pane` and the tab MIME type |
+| `sidebar.py` | `Sidebar` |
+| `pickers.py` | `QuickPicker`, `GoToPicker`, `ActionPopup`, `CommandPalette` |
+| `pathbar.py` | `PathBar` |
+| `transition.py` | `ViewTransition` |
+| `widgets.py` | `tool_button`, `vsep`, `SepHeader`, `FillColumn`, `WindowCorners`, `WindowControls`, `DropOverlay` |
+| `app.py` | `MainWindow`, `apply_theme()`, `main()` |
+
+The imports between them have no cycles. The back references to `MainWindow` are type
+annotations only, imported under `TYPE_CHECKING`.
+
 
 - **Model layer.**
   - `DirModel` (in `dirmodel.py`, see below) lists the current folder; each `FolderView` has
@@ -46,6 +64,11 @@ main()  ──► MainWindow
     counters, mixed-sort toggle, zoom pill.
   - Recursive search runs `os.walk` in a thread and sends results in batches through
     `_SearchBridge`. A token discards stale searches. Limits: 5,000 hits, 400k entries, 10 s.
+  - Search in contents (`core.content_search`) runs ripgrep (`--fixed-strings --smart-case
+    --max-count 1`) or, without it, reads the files itself. It uses the same bridge and token,
+    and adds a "Ligne trouvée" column. Limit: 2,000 files.
+  - Tree mode remembers, per folder, which subfolders were unfolded (`_expanded_memory`,
+    50 folders per tab) and unfolds them again in `_dir_loaded`.
 - **`Pane`: tab bar plus stack of `FolderView`s.** It exposes a `QTabWidget`-like API.
   - The tab bar is the window's title bar. Dragging empty space calls `startSystemMove`, and a
     double-click maximises.
@@ -58,6 +81,8 @@ main()  ──► MainWindow
     geometry) to `QSettings("Kestrel", "Kestrel")` on close.
   - Every command is a `QAction` in `self.acts`, created in `_build_actions`. The main menu,
     the command palette and the keyboard shortcuts all use the same actions.
+  - Each action's built-in shortcuts are kept in `default_shortcuts`. `shortcuts.py` applies
+    the user's changes, stored under `shortcuts/<action key>`, and provides the editor.
   - The context menu is an `ActionPopup`: a searchable popup with hover sub-menus. It is not a
     `QMenu`.
   - `GoToPicker` searches `FileIndex` (home, `/media`, `/mnt`, `/run/media`), completes typed
@@ -144,11 +169,18 @@ main()  ──► MainWindow
 - **`inspector.py`.** The inspector panel:
   - metadata;
   - image viewer (zoom, fit, 1:1, fullscreen);
-  - text preview (first 300 KB, binary files detected);
+  - text preview (first 300 KB, binary files detected), coloured by `previews.CodeHighlighter`
+    when the extension or shebang names a known language, and scrolled to the searched text
+    during a search in contents;
+  - PDF pages (`previews.PdfPreview`, QtPdf) and an audio player (`previews.AudioPreview`,
+    QtMultimedia), each only when its module is installed;
   - folder listing (up to 800 entries);
   - video thumbnail drawn as a film strip.
   
   Updates are debounced by 70 ms.
+- **`previews.py`.** A small regex highlighter per language family (keywords, strings,
+  numbers, comments, multi-line comments or strings), and the PDF and audio widgets.
+- **`shortcuts.py`.** Applies, stores and edits the customisable shortcuts.
 - **`properties.py`.** Properties dialog with General, Permissions, Checksums and Details tabs,
   each slow job in a thread.
   - `DesktopApp` and `all_apps()` parse `.desktop` files (XDG, Flatpak, Snap) and expand `Exec`

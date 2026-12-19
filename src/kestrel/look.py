@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import threading
 import time
 from collections import OrderedDict
 
@@ -12,7 +11,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QImage, QImageRea
                            QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
-from .core import HOME, human_size
+from .core import HOME
 
 # --------------------------------------------------------------------------
 # Palette
@@ -109,6 +108,10 @@ LINE = {
     "lock-open": '<rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 6.8-1.2"/>',
     "subfolders": '<path d="M4.5 4v11.5a2 2 0 0 0 2 2H10M4.5 8.5H10"/><rect x="11" y="5.5" width="9" height="6" rx="1.2"/>'
                   '<rect x="11" y="14.5" width="9" height="6" rx="1.2"/>',
+    "text-search": '<path d="M4 6h12M4 10h8M4 14h5"/><circle cx="15.5" cy="15.5" r="3.5"/><path d="M18.2 18.2L21 21"/>',
+    "keyboard": '<rect x="3" y="6.5" width="18" height="11" rx="2"/><path d="M7 10h.01M10 10h.01M13 10h.01M16 10h.01M8 14h8"/>',
+    "play": '<path d="M8 5.5v13l10.5-6.5z" fill="@c"/>',
+    "pause": '<rect x="7" y="5.5" width="3.5" height="13" rx="1" fill="@c"/><rect x="13.5" y="5.5" width="3.5" height="13" rx="1" fill="@c"/>',
     "fit": '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
     "one": '<path d="M6.5 9l2-1.5V17M15.5 9l2-1.5V17M12 10.5v.01M12 14.5v.01"/>',
     "fullscreen": '<path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/>',

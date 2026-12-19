@@ -1,0 +1,100 @@
+"""Inspector previews (highlighted code, PDF pages, audio player) and the search in file
+contents (ripgrep, and the Python fallback without it).
+Run: QT_QPA_PLATFORM=offscreen python3 tests/test_previews_search.py"""
+import os, shutil, sys, tempfile, time
+tmp = tempfile.mkdtemp()
+os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache", KESTREL_INDEX_ROOTS=tmp)
+D = os.path.join(tmp, "Docs")
+for d in ("notes/2026", "code", "node_modules/lib", ".cache"):
+    os.makedirs(os.path.join(D, d))
+def put(rel, text):
+    with open(os.path.join(D, rel), "w") as fh:
+        fh.write(text)
+put("code/outil.py", "#!/usr/bin/env python3\nimport os\n\n\ndef taille(p):\n    # facture fournisseur\n    return 0\n")
+put("notes/2026/janvier.md", "# Janvier\n" + "ligne\n" * 80 + "Payer la Facture Fournisseur avant le 15.\n")
+put("notes/courses.txt", "pain, lait\n")
+put("node_modules/lib/x.js", "// facture fournisseur\n")
+put(".cache/c.txt", "facture fournisseur\n")
+with open(os.path.join(D, "binaire.bin"), "wb") as fh:
+    fh.write(b"\0\1facture fournisseur")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QSettings
+from PySide6.QtGui import QPageSize, QPainter, QPdfWriter
+app = QApplication([]); app.setApplicationName("Kestrel"); app.setOrganizationName("Kestrel")
+pw = QPdfWriter(os.path.join(D, "rapport.pdf")); pw.setPageSize(QPageSize(QPageSize.A4))
+p = QPainter(pw)
+for i in range(3):
+    if i:
+        pw.newPage()
+    p.drawText(800, 2000, f"Page {i + 1}")
+p.end()
+import kestrel.app as K; from kestrel import core, look, previews
+K.apply_theme(app, True); look.init_special_dirs()
+QSettings("Kestrel", "Kestrel").setValue("noInstallPrompt", True)
+fails = []
+def check(label, ok):
+    print(("OK  " if ok else "FAIL"), label); ok or fails.append(label)
+def wait(ms):
+    end = time.perf_counter() + ms / 1000
+    while time.perf_counter() < end:
+        app.processEvents(); time.sleep(0.002)
+def until(cond, ms=5000):
+    end = time.perf_counter() + ms / 1000
+    while time.perf_counter() < end and not cond():
+        app.processEvents(); time.sleep(0.005)
+    return cond()
+
+# --- langages reconnus
+check("langage d'après l'extension", previews.language_of("a/b.rs") == "rust")
+check("langage d'après le shebang", previews.language_of("script", "#!/bin/bash") == "sh")
+check("pas de langage pour un .txt", previews.language_of("a.txt") is None)
+
+w = K.MainWindow([D], no_session=True); w.resize(1300, 700); w.show()
+w.acts["preview"].setChecked(True); w.toggle_preview(True); wait(600)
+v, insp = w.view(), w.preview
+
+# --- aperçus
+v.navigate(os.path.join(D, "code")); wait(300)
+v.select_names(["outil.py"]); wait(400)
+check("code : texte coloré", insp.stack.currentWidget() is insp.text and insp._highlighter is not None)
+v.navigate(D); wait(300)
+if insp.pdf is not None:
+    v.select_names(["rapport.pdf"]); wait(500)
+    check("PDF : pages affichées", insp.stack.currentWidget() is insp.pdf and insp.pdf.pages() == 3)
+else:
+    print("--   QtPdf absent : aperçu PDF non testé")
+
+# --- recherche dans le contenu (ripgrep si présent)
+def search(text):
+    v.filter.setText(""); wait(50)
+    v.filter.setText(text)
+    until(lambda: v.toast_lbl.isVisible() and "contien" in v.toast_lbl.text(), 8000)
+    return sorted(os.path.relpath(v.results.topLevelItem(i).data(0, 0x0100), D)
+                  for i in range(v.results.topLevelItemCount()))
+w.content_filter(); wait(100)
+check("contenu : active aussi les sous-dossiers", v.b_rec.isChecked() and v.b_content.isChecked())
+found = search("facture fournisseur")
+check(f"contenu ({'ripgrep' if shutil.which('rg') else 'Python'}) : bons fichiers", found == ["code/outil.py", "notes/2026/janvier.md"])
+row = next(v.results.topLevelItem(i) for i in range(v.results.topLevelItemCount())
+           if v.results.topLevelItem(i).text(0) == "janvier.md")
+check("ligne trouvée affichée", row.text(4).startswith("82 : Payer la Facture") and not v.results.isColumnHidden(4))
+v.results.setCurrentItem(row); wait(400)
+cur = insp.text.textCursor()
+check("l'aperçu saute au texte trouvé", insp.text.toPlainText()[cur.selectionStart():cur.selectionEnd()].lower() == "facture fournisseur")
+check("majuscule = respect de la casse", search("Facture Fournisseur") == ["notes/2026/janvier.md"])
+
+# --- même chose sans ripgrep
+real_which = core.shutil.which
+core.shutil.which = lambda name: None if name == "rg" else real_which(name)
+check("contenu (Python) : bons fichiers", search("facture fournisseur") == ["code/outil.py", "notes/2026/janvier.md"])
+check("contenu (Python) : casse", search("Facture Fournisseur") == ["notes/2026/janvier.md"])
+core.shutil.which = real_which
+
+w.content_filter(); wait(100)
+check("désactiver rend le filtre par nom", not v.b_content.isChecked() and v.results.isColumnHidden(4) and v.b_rec.isChecked())
+v.b_rec.setChecked(False); wait(100)
+v.filter.setText(""); wait(100)
+
+print("\nTOUS LES TESTS OK" if not fails else f"\nÉCHEC ({len(fails)})")
+sys.stdout.flush(); os._exit(0 if not fails else 1)

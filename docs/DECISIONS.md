@@ -114,7 +114,16 @@ the code and its comments.
 
 ## Build and release
 
-- **AppImage built by repacking** (from 1.5.16).
+- **AppImage built from scratch** with `tools/build_appimage.sh` (December 2026): python-appimage
+  bundles a manylinux CPython 3.12, PySide6-Essentials from PyPI and the package from the
+  checkout, with the files in `recipe/`. Essentials rather than the full PySide6: the pip wheels
+  have no QtPdf module at all, and PySide6-Addons would only add the audio player for +37 MB
+  (96 MB → 133 MB). The previews that need them degrade to the plain ones.
+- **`app.py` split into modules** (December 2026), one per top-level part (folder view, pane,
+  sidebar, pickers, path bar, transition, small widgets). The split follows the existing
+  classes without changing them; the modules import each other without cycles (the back
+  references to the main window are type annotations only, under `TYPE_CHECKING`).
+- **AppImage built by repacking** (1.5.16 → 1.5.20, still possible).
   - The original AppImage (bundled Python 3.12 + PySide6) was produced in the claude.ai web
     environment, and that pipeline isn't available locally.
   - Releases only change the pure-Python package and the icons, so

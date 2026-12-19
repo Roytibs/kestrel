@@ -445,23 +445,34 @@ class DirModel(QAbstractTableModel):
         self.dataChanged.emit(self.index(row, 0), self.index(row, 0))
         return True
 
+    def expanded_paths(self) -> list[str]:
+        """Paths of the expanded folders, parents before their children."""
+        return sorted(self._expanded, key=lambda p: (p.count("/"), p))
+
+    def expand_path(self, path: str) -> bool:
+        """Expand the shown folder at path (its parent must be shown already)."""
+        row = self._row_of.get(path)
+        return row is not None and self.expand(self.index(row, 0))
+
     def collapse_all(self):
-        """Collapse every folder (when leaving the tree view)."""
+        """Collapse every folder (when leaving the tree view). Each top-level subtree is removed
+        with removeRows (a layout change may not change the row count)."""
         if not self._expanded:
             return
-        self.layoutAboutToBeChanged.emit()
-        keep = [e for e in self._rows if e.depth == 0]
-        pos = {e.uid: i for i, e in enumerate(keep)}
-        frm = self.persistentIndexList()
-        to = [self.createIndex(pos[self._rows[i.row()].uid], i.column(), self._rows[i.row()].uid)
-              if 0 <= i.row() < len(self._rows) and self._rows[i.row()].uid in pos else QModelIndex()
-              for i in frm]
-        for e in keep:
-            self._unwatch(e)
-        self._rows = keep
-        self._reindex()
-        self.changePersistentIndexList(frm, to)
-        self.layoutChanged.emit()
+        row = len(self._rows) - 1
+        while row >= 0:
+            e = self._rows[row]
+            if e.depth == 0:
+                if e.expanded:
+                    end = self._span_end(row)
+                    if end > row:
+                        self.beginRemoveRows(QModelIndex(), row + 1, end)
+                        del self._rows[row + 1:end + 1]
+                        self._reindex()
+                        self.endRemoveRows()
+                    self._unwatch(e)
+            row -= 1
+        self._expanded = {}
 
     def _refresh_children(self):
         """Apply changes in watched expanded folders (they are small: listed on the GUI thread)."""

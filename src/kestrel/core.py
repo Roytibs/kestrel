@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from PySide6.QtCore import QObject, Qt, Signal, Slot
+from PySide6.QtCore import QObject, Signal, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QFormLayout, QHBoxLayout,
@@ -130,10 +130,108 @@ def open_terminal(path: str) -> bool:
 # --------------------------------------------------------------------------
 # Index pour « Aller à »
 # --------------------------------------------------------------------------
-SKIP_DIRS = {".cache", "node_modules", ".git", ".hg", ".svn", "__pycache__",
-             ".venv", "venv", ".tox", ".mypy_cache", ".npm", ".cargo",
-             ".rustup", ".local/share/Trash", "proc", "sys", "dev", "run",
-             "snap", ".steam", ".var", ".gradle", ".m2"}
+from .indexer import skip_dir   # one exclusion rule for the indexer process and the thread fallback
+
+
+# --------------------------------------------------------------------------
+# Search in file contents
+# --------------------------------------------------------------------------
+CONTENT_MAX_FILES = 2000        # files listed at most
+CONTENT_MAX_SIZE = 20 << 20     # bigger files are not read
+CONTENT_SNIPPET = 160           # characters of the matching line shown
+
+
+def _snippet(line: str, query: str) -> str:
+    """The matching line, trimmed around the first match of query."""
+    line = line.strip().replace("\t", " ")
+    if len(line) <= CONTENT_SNIPPET:
+        return line
+    at = line.lower().find(query.lower())
+    start = max(0, at - CONTENT_SNIPPET // 3)
+    cut = line[start:start + CONTENT_SNIPPET]
+    return ("…" if start else "") + cut + ("…" if start + CONTENT_SNIPPET < len(line) else "")
+
+
+def content_search(token, root: str, query: str, show_hidden: bool, stale, emit):
+    """Find the text files under root containing query (case-insensitive unless query has a
+    capital letter, like ripgrep's smart case), in a thread. Calls emit(token, batch, done,
+    scanned) with batch rows (path, False, size, mtime, line number, snippet); stops when
+    stale() turns true. Uses ripgrep when installed, otherwise reads the files itself
+    (binary files, the folders skipped by the index and files over 20 MB are left out)."""
+    batch, total, last = [], 0, time.monotonic()
+
+    def add(path, lineno, text):
+        nonlocal batch, total, last
+        try:
+            st = os.stat(path)
+            size, mtime = st.st_size, st.st_mtime
+        except OSError:
+            size, mtime = 0, 0
+        batch.append((path, False, size, mtime, lineno, _snippet(text, query)))
+        total += 1
+        now = time.monotonic()
+        if now - last > 0.25:
+            emit(token, batch, False, total)
+            batch, last = [], now
+
+    rg = shutil.which("rg")
+    if rg:
+        cmd = [rg, "--fixed-strings", "--smart-case", "--max-count", "1", "--line-number", "--null",
+               "--no-heading", "--color", "never", "--no-messages", "--no-ignore",
+               "--max-filesize", str(CONTENT_MAX_SIZE), "--max-columns", "2000"]
+        if show_hidden:
+            cmd.append("--hidden")
+        cmd += ["--glob", "!{.git,node_modules,__pycache__,.cache,.Trash-*}", "--", query, root]
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        except OSError:
+            proc = None
+        if proc is not None:
+            try:
+                for raw in proc.stdout:
+                    if stale():
+                        break
+                    path, _, rest = raw.partition(b"\0")
+                    num, _, text = rest.partition(b":")
+                    add(os.fsdecode(path), int(num or 0), text.decode("utf-8", "replace"))
+                    if total >= CONTENT_MAX_FILES:
+                        break
+            finally:
+                proc.kill()
+                proc.wait()
+            emit(token, batch, True, total)
+            return
+
+    smart = query != query.lower()
+    needle = query if smart else query.lower()
+    for d, dirs, files in os.walk(root):
+        if stale():
+            return
+        dirs[:] = [x for x in dirs if not skip_dir(os.path.join(d, x), x)
+                   and (show_hidden or not x.startswith("."))]
+        for name in files:
+            if not show_hidden and name.startswith("."):
+                continue
+            p = os.path.join(d, name)
+            try:
+                if not stat.S_ISREG(os.stat(p).st_mode) or os.path.getsize(p) > CONTENT_MAX_SIZE:
+                    continue
+                with open(p, "rb") as fh:
+                    if b"\0" in fh.read(8192):
+                        continue
+                    fh.seek(0)
+                    for n, raw in enumerate(fh, 1):
+                        line = raw.decode("utf-8", "replace")
+                        if needle in (line if smart else line.lower()):
+                            add(p, n, line)
+                            break
+            except OSError:
+                continue
+            if total >= CONTENT_MAX_FILES or stale():
+                break
+        if total >= CONTENT_MAX_FILES:
+            break
+    emit(token, batch, True, total)
 
 
 class FileIndex(QObject):
@@ -240,7 +338,7 @@ class FileIndex(QObject):
                         paths.append(p)
                         lower.append(p.lower())
                         isdir.append(is_dir)
-                        if is_dir and name not in SKIP_DIRS:
+                        if is_dir and not skip_dir(p, name):
                             stack.append(p)
             except (PermissionError, FileNotFoundError, NotADirectoryError, OSError):
                 continue
@@ -291,41 +389,173 @@ class FileIndex(QObject):
 # --------------------------------------------------------------------------
 # Opérations sur fichiers en arrière-plan
 # --------------------------------------------------------------------------
+class OpCancelled(Exception):
+    """Raised inside a copy when the user cancels it."""
+
+
 class FileOpWorker(QObject):
-    """Copy or move a list of paths into a folder; meant to run in a worker thread."""
+    """Copy, move, trash or delete a list of paths; meant to run in a worker thread.
+
+    op is "copy" or "move" (into dst_dir), "trash" or "delete". Progress is reported in
+    thousandths: by bytes for copies and moves (a cancel stops in the middle of a large
+    file and removes the partial copy), by item for trash and delete. ``failed`` lists the
+    paths that could not be trashed, for the caller to offer permanent deletion."""
     progress = Signal(int, int, str)
     done = Signal(list)
+    STEPS = 1000
+    CHUNK = 4 << 20
 
-    def __init__(self, op: str, sources: list[str], dst_dir: str):
+    def __init__(self, op: str, sources: list[str], dst_dir: str = ""):
         super().__init__()
         self.op, self.sources, self.dst_dir = op, sources, dst_dir
         self.cancelled = False
+        self.failed: list[str] = []
+        self._total = 0
+        self._done_bytes = 0
+        self._last = -1
+        self._name = ""
 
+    # ----- progress
+    def _report(self, frac: float, name: str):
+        """Emit progress when the thousandth or the name changes."""
+        k = int(max(0.0, min(1.0, frac)) * self.STEPS)
+        if k != self._last or name != self._name:
+            self._last, self._name = k, name
+            self.progress.emit(k, self.STEPS, name)
+
+    def _bytes(self, n: int):
+        """Count copied bytes and report."""
+        self._done_bytes += n
+        if self._total:
+            self._report(self._done_bytes / self._total, self._name)
+
+    @staticmethod
+    def _size(path: str) -> int:
+        """Bytes a copy of path will write (symlinks count as nothing)."""
+        try:
+            if os.path.islink(path):
+                return 0
+            if not os.path.isdir(path):
+                return os.path.getsize(path)
+        except OSError:
+            return 0
+        total = 0
+        for root, _dirs, files in os.walk(path):
+            for f in files:
+                try:
+                    fp = os.path.join(root, f)
+                    if not os.path.islink(fp):
+                        total += os.path.getsize(fp)
+                except OSError:
+                    pass
+        return total
+
+    # ----- copying
+    def _copy_file(self, src, dst, *, follow_symlinks=True):
+        """shutil-compatible copy function: copy in chunks, checking for cancellation."""
+        if os.path.islink(src) and not follow_symlinks:
+            os.symlink(os.readlink(src), dst)
+            return dst
+        if os.path.isdir(dst):
+            dst = os.path.join(dst, os.path.basename(src))
+        try:
+            with open(src, "rb") as fi, open(dst, "wb") as fo:
+                while True:
+                    if self.cancelled:
+                        raise OpCancelled()
+                    buf = fi.read(self.CHUNK)
+                    if not buf:
+                        break
+                    fo.write(buf)
+                    self._bytes(len(buf))
+        except BaseException:
+            try:
+                os.remove(dst)
+            except OSError:
+                pass
+            raise
+        shutil.copystat(src, dst, follow_symlinks=follow_symlinks)
+        return dst
+
+    def _copy_or_move(self, src_n: str):
+        """Copy or move one source into dst_dir."""
+        if self.op != "copy" and os.path.dirname(src_n) == os.path.normpath(self.dst_dir):
+            return  # déplacer au même endroit : rien à faire
+        if os.path.isdir(src_n) and (os.path.normpath(self.dst_dir) + os.sep).startswith(src_n + os.sep):
+            raise OSError("impossible de copier un dossier dans lui-même")
+        dst = unique_dest(self.dst_dir, os.path.basename(src_n))
+        if self.op == "copy":
+            if os.path.isdir(src_n) and not os.path.islink(src_n):
+                try:
+                    shutil.copytree(src_n, dst, symlinks=True, copy_function=self._copy_file)
+                except BaseException:
+                    if self.cancelled:   # leave nothing half-copied behind
+                        shutil.rmtree(dst, ignore_errors=True)
+                    raise
+            else:
+                self._copy_file(src_n, dst, follow_symlinks=False)
+        else:
+            # same filesystem: a rename, instant; otherwise copied in chunks then deleted
+            try:
+                os.rename(src_n, dst)
+                self._bytes(self._size_of.get(src_n, 0))
+                return
+            except OSError:
+                pass
+            if os.path.isdir(src_n) and not os.path.islink(src_n):
+                try:
+                    shutil.copytree(src_n, dst, symlinks=True, copy_function=self._copy_file)
+                except BaseException:
+                    shutil.rmtree(dst, ignore_errors=True)
+                    raise
+                shutil.rmtree(src_n)
+            else:
+                self._copy_file(src_n, dst, follow_symlinks=False)
+                os.remove(src_n)
+
+    # ----- run
     def run(self):
         """Perform the operation, emitting progress, then done with the error list."""
         errors = []
         total = len(self.sources)
+        if self.op in ("copy", "move"):
+            self._size_of = {}
+            for src in self.sources:
+                if self.cancelled:
+                    break
+                self._report(0, "Calcul de la taille…")
+                self._size_of[os.path.normpath(src)] = self._size(os.path.normpath(src))
+            self._total = sum(self._size_of.values())
         for i, src in enumerate(self.sources):
             if self.cancelled:
                 break
-            self.progress.emit(i, total, os.path.basename(src))
-            try:
-                src_n = os.path.normpath(src)
-                if self.op != "copy" and os.path.dirname(src_n) == os.path.normpath(self.dst_dir):
-                    continue  # déplacer au même endroit : rien à faire
-                if os.path.isdir(src_n) and (os.path.normpath(self.dst_dir) + os.sep).startswith(src_n + os.sep):
-                    raise OSError("impossible de copier un dossier dans lui-même")
-                dst = unique_dest(self.dst_dir, os.path.basename(src_n))
-                if self.op == "copy":
-                    if os.path.isdir(src_n) and not os.path.islink(src_n):
-                        shutil.copytree(src_n, dst, symlinks=True)
-                    else:
-                        shutil.copy2(src_n, dst, follow_symlinks=False)
+            src_n = os.path.normpath(src)
+            name = os.path.basename(src_n)
+            if self.op in ("copy", "move"):
+                self._name = name
+                if self._total:
+                    self._report(self._done_bytes / self._total, name)
                 else:
-                    shutil.move(src_n, dst)
+                    self._report(i / total, name)
+            else:
+                self._report(i / total, name)
+            try:
+                if self.op == "trash":
+                    from PySide6.QtCore import QFile
+                    if not QFile.moveToTrash(src_n):
+                        self.failed.append(src_n)
+                elif self.op == "delete":
+                    if os.path.isdir(src_n) and not os.path.islink(src_n):
+                        shutil.rmtree(src_n)
+                    else:
+                        os.remove(src_n)
+                else:
+                    self._copy_or_move(src_n)
+            except OpCancelled:
+                break
             except Exception as exc:  # noqa: BLE001
-                errors.append(f"{os.path.basename(src)} : {exc}")
-        self.progress.emit(total, total, "")
+                errors.append(f"{name} : {exc}")
+        self.progress.emit(self.STEPS, self.STEPS, "")
         self.done.emit(errors)
 
 

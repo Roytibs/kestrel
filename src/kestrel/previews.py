@@ -1,0 +1,305 @@
+"""Kestrel — richer previews for the inspector: syntax-highlighted code, PDF pages, audio player.
+
+The PDF and audio previews need the QtPdf and QtMultimedia modules. The distribution's PySide6
+(pacman) has both; the pip wheels have no QtPdf module and keep QtMultimedia in PySide6-Addons,
+which the AppImage leaves out. When one is missing, ``PdfPreview`` / ``AudioPreview`` is None
+and the inspector falls back to its plain previews (a PDF then shows as an image of its first
+page, through Qt's PDF image plugin).
+"""
+from __future__ import annotations
+
+import os
+import re
+
+from PySide6.QtCore import QRegularExpression, QSize, Qt, QUrl
+from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QToolButton, QVBoxLayout, QWidget
+
+from .look import T, ui_icon
+
+# --------------------------------------------------------------------------
+# Code highlighting
+# --------------------------------------------------------------------------
+_KW = {
+    "python": "and as assert async await break class continue def del elif else except False finally for "
+              "from global if import in is lambda None nonlocal not or pass raise return True try while with yield "
+              "match case self",
+    "c": "auto break case char const continue default do double else enum extern float for goto if inline int "
+         "long register return short signed sizeof static struct switch typedef union unsigned void volatile while "
+         "bool true false nullptr class namespace public private protected template typename virtual override "
+         "new delete this using include define ifdef ifndef endif pragma",
+    "rust": "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match "
+            "mod move mut pub ref return self Self static struct super trait true type unsafe use where while",
+    "go": "break case chan const continue default defer else fallthrough for func go goto if import interface map "
+          "package range return select struct switch type var true false nil",
+    "js": "async await break case catch class const continue debugger default delete do else export extends false "
+          "finally for function if import in instanceof let new null return super switch this throw true try "
+          "typeof undefined var void while with yield interface type enum implements from of",
+    "java": "abstract boolean break byte case catch char class const continue default do double else enum extends "
+            "final finally float for if implements import instanceof int interface long native new null package "
+            "private protected public return short static super switch synchronized this throw throws try void "
+            "volatile while true false var val fun",
+    "sh": "if then else elif fi for while until do done case esac function in return local export exit break "
+          "continue set unset readonly shift source echo",
+    "sql": "select from where insert into values update set delete create table drop alter join left right inner "
+           "outer on group by order having limit and or not null as distinct union primary key index",
+    "css": "", "json": "true false null", "yaml": "true false null yes no", "ini": "true false",
+    "xml": "", "md": "",
+}
+_LANG_OF = {
+    ".py": "python", ".pyw": "python", ".pyi": "python",
+    ".c": "c", ".h": "c", ".cpp": "c", ".cc": "c", ".cxx": "c", ".hpp": "c", ".hh": "c", ".cs": "java",
+    ".rs": "rust", ".go": "go",
+    ".js": "js", ".mjs": "js", ".cjs": "js", ".ts": "js", ".tsx": "js", ".jsx": "js", ".vue": "js",
+    ".java": "java", ".kt": "java", ".kts": "java", ".scala": "java", ".swift": "java", ".dart": "java",
+    ".sh": "sh", ".bash": "sh", ".zsh": "sh", ".fish": "sh", ".pkgbuild": "sh",
+    ".sql": "sql", ".css": "css", ".scss": "css", ".less": "css",
+    ".json": "json", ".jsonc": "json", ".yaml": "yaml", ".yml": "yaml",
+    ".ini": "ini", ".toml": "ini", ".conf": "ini", ".cfg": "ini", ".desktop": "ini", ".service": "ini",
+    ".xml": "xml", ".html": "xml", ".htm": "xml", ".svg": "xml", ".ui": "xml", ".qrc": "xml",
+    ".md": "md", ".markdown": "md",
+}
+_NAMES = {"PKGBUILD": "sh", "Makefile": "sh", ".bashrc": "sh", ".zshrc": "sh", ".profile": "sh",
+          "Dockerfile": "sh", "CMakeLists.txt": "sh"}
+
+
+def language_of(path: str, first_line: str = "") -> str | None:
+    """Language family used to highlight a file (from its name or shebang), or None."""
+    name = os.path.basename(path)
+    if name in _NAMES:
+        return _NAMES[name]
+    lang = _LANG_OF.get(os.path.splitext(name)[1].lower())
+    if lang is None and first_line.startswith("#!"):
+        if "python" in first_line:
+            lang = "python"
+        elif re.search(r"\b(ba|z|fi|da)?sh\b", first_line):
+            lang = "sh"
+    return lang
+
+
+def _fmt(color: str, bold=False, italic=False) -> QTextCharFormat:
+    f = QTextCharFormat()
+    f.setForeground(QColor(color))
+    if bold:
+        f.setFontWeight(QFont.DemiBold)
+    if italic:
+        f.setFontItalic(True)
+    return f
+
+
+class CodeHighlighter(QSyntaxHighlighter):
+    """Light, generic highlighter: keywords, strings, numbers, comments, per language family."""
+
+    def __init__(self, document, lang: str):
+        super().__init__(document)
+        dark = QColor(T["base"]).lightness() < 128
+        pal = ({"kw": "#c792ea", "str": "#c3e88d", "num": "#f78c6c", "com": "#7f8c98", "tag": "#82aaff",
+                "key": "#82aaff", "head": "#ffcb6b"} if dark else
+               {"kw": "#7c3aed", "str": "#15803d", "num": "#c2410c", "com": "#6b7280", "tag": "#1d4ed8",
+                "key": "#1d4ed8", "head": "#b45309"})
+        self.rules: list[tuple[QRegularExpression, QTextCharFormat]] = []
+        words = _KW.get(lang, "").split()
+        if words:
+            flags = QRegularExpression.CaseInsensitiveOption if lang == "sql" else QRegularExpression.NoPatternOption
+            self.rules.append((QRegularExpression(r"\b(" + "|".join(map(re.escape, words)) + r")\b", flags),
+                               _fmt(pal["kw"], bold=True)))
+        self.rules.append((QRegularExpression(r"\b(0x[0-9a-fA-F]+|\d+(\.\d+)?([eE][+-]?\d+)?)\b"), _fmt(pal["num"])))
+        if lang in ("json", "yaml", "ini"):
+            key = {"json": r'"[^"\\]*"(?=\s*:)', "yaml": r"^\s*[\w.\-]+(?=\s*:)", "ini": r"^\s*[\w.\-]+(?=\s*=)"}[lang]
+            self.rules.append((QRegularExpression(key), _fmt(pal["key"])))
+            if lang == "ini":
+                self.rules.append((QRegularExpression(r"^\s*\[.*\]"), _fmt(pal["head"], bold=True)))
+        if lang == "xml":
+            self.rules.append((QRegularExpression(r"</?[\w:.\-]+|/?>"), _fmt(pal["tag"])))
+            self.rules.append((QRegularExpression(r"\b[\w:\-]+(?==)"), _fmt(pal["key"])))
+        if lang == "css":
+            self.rules.append((QRegularExpression(r"[\w\-]+(?=\s*:)"), _fmt(pal["key"])))
+        if lang == "md":
+            self.rules.append((QRegularExpression(r"^#{1,6}\s.*"), _fmt(pal["head"], bold=True)))
+            self.rules.append((QRegularExpression(r"`[^`]+`"), _fmt(pal["str"])))
+            self.rules.append((QRegularExpression(r"\*\*[^*]+\*\*"), _fmt(pal["kw"], bold=True)))
+        else:
+            self.rules.append((QRegularExpression(r'"([^"\\]|\\.)*"' + (r"|'([^'\\]|\\.)*'" if lang != "rust" else "")),
+                               _fmt(pal["str"])))
+        line_com = {"python": "#", "sh": "#", "yaml": "#", "ini": r"[#;]", "sql": "--"}.get(
+            lang, "//" if lang in ("c", "rust", "go", "js", "java", "css") else None)
+        if line_com:
+            self.rules.append((QRegularExpression(r"(^|\s)" + line_com + r".*$" if lang in ("sh", "python", "yaml")
+                                                  else line_com + r".*$"), _fmt(pal["com"], italic=True)))
+        self.block = None
+        if lang in ("c", "rust", "go", "js", "java", "css", "sql"):
+            self.block = (QRegularExpression(r"/\*"), QRegularExpression(r"\*/"))
+        elif lang == "xml":
+            self.block = (QRegularExpression(r"<!--"), QRegularExpression(r"-->"))
+        elif lang == "python":
+            self.block = (QRegularExpression(r'"""|\'\'\''), QRegularExpression(r'"""|\'\'\''))
+        self.block_fmt = _fmt(pal["str"] if lang == "python" else pal["com"], italic=lang != "python")
+
+    def highlightBlock(self, text):
+        """Apply the line rules, then the multi-line comment / string state."""
+        for rx, fmt in self.rules:
+            it = rx.globalMatch(text)
+            while it.hasNext():
+                m = it.next()
+                self.setFormat(m.capturedStart(), m.capturedLength(), fmt)
+        if self.block is None:
+            return
+        start_rx, end_rx = self.block
+        self.setCurrentBlockState(0)
+        start = 0
+        if self.previousBlockState() != 1:
+            m = start_rx.match(text)
+            start = m.capturedStart() if m.hasMatch() else -1
+            skip = m.capturedLength() if m.hasMatch() else 0
+        else:
+            skip = 0
+        while start >= 0:
+            e = end_rx.match(text, start + skip)
+            if e.hasMatch():
+                length = e.capturedEnd() - start
+                self.setFormat(start, length, self.block_fmt)
+                m = start_rx.match(text, start + length)
+                start = m.capturedStart() if m.hasMatch() else -1
+                skip = m.capturedLength() if m.hasMatch() else 0
+            else:
+                self.setCurrentBlockState(1)
+                self.setFormat(start, len(text) - start, self.block_fmt)
+                break
+
+
+# --------------------------------------------------------------------------
+# PDF
+# --------------------------------------------------------------------------
+try:
+    from PySide6.QtPdf import QPdfDocument
+    from PySide6.QtPdfWidgets import QPdfView
+except ImportError:   # PySide6-Essentials (AppImage): no PDF preview
+    QPdfDocument = QPdfView = None
+
+
+class _PdfPreview(QWidget):
+    """Scrollable PDF pages, fitted to the panel width, with the page count."""
+
+    def __init__(self):
+        super().__init__()
+        self.doc = QPdfDocument(self)
+        self.view = QPdfView()
+        self.view.setDocument(self.doc)
+        self.view.setPageMode(QPdfView.PageMode.MultiPage)
+        self.view.setZoomMode(QPdfView.ZoomMode.FitToWidth)
+        self.view.setPageSpacing(8)
+        self.label = QLabel()
+        self.label.setObjectName("counter")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        lay.addWidget(self.label)
+        lay.addWidget(self.view, 1)
+        self.view.pageNavigator().currentPageChanged.connect(self._page)
+
+    def load(self, path: str) -> bool:
+        """Open path; False if it is not a readable PDF (encrypted, damaged…)."""
+        self.doc.close()
+        if self.doc.load(path) != QPdfDocument.Error.None_ or self.doc.pageCount() == 0:
+            return False
+        self._page(0)
+        self.view.pageNavigator().jump(0, self.view.pageNavigator().currentLocation())
+        return True
+
+    def pages(self) -> int:
+        return self.doc.pageCount()
+
+    def _page(self, i):
+        n = self.doc.pageCount()
+        self.label.setText(f"Page {i + 1} / {n}" if n else "")
+
+    def clear(self):
+        self.doc.close()
+
+
+PdfPreview = _PdfPreview if QPdfDocument is not None else None
+
+# --------------------------------------------------------------------------
+# Audio
+# --------------------------------------------------------------------------
+try:
+    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+except ImportError:   # PySide6-Essentials (AppImage): no audio player
+    QMediaPlayer = None
+
+
+def _clock(ms: int) -> str:
+    s = max(0, ms) // 1000
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+class _AudioPreview(QWidget):
+    """Play / pause button, seek bar and elapsed / total time for an audio file. Nothing plays
+    until the button is pressed; changing selection stops it."""
+
+    def __init__(self):
+        super().__init__()
+        self.player = QMediaPlayer(self)
+        self.output = QAudioOutput(self)
+        self.output.setVolume(0.8)
+        self.player.setAudioOutput(self.output)
+        self.cover = QLabel()
+        self.cover.setAlignment(Qt.AlignCenter)
+        self.play = QToolButton()
+        self.play.setIconSize(QSize(20, 20))
+        self.play.setToolTip("Lire / pause (Espace dans l'inspecteur)")
+        self.play.clicked.connect(self.toggle)
+        self.seek = QSlider(Qt.Horizontal)
+        self.seek.setRange(0, 0)
+        self.seek.sliderMoved.connect(self.player.setPosition)
+        self.time = QLabel("0:00 / 0:00")
+        self.time.setObjectName("counter")
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+        bar.addWidget(self.play)
+        bar.addWidget(self.seek, 1)
+        bar.addWidget(self.time)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.cover, 1)
+        lay.addLayout(bar)
+        self.player.durationChanged.connect(self._duration)
+        self.player.positionChanged.connect(self._position)
+        self.player.playbackStateChanged.connect(lambda *_: self._sync())
+        self._sync()
+
+    def load(self, path: str, cover):
+        """Prepare path (not playing) and show cover (a QPixmap) above the controls."""
+        self.player.stop()
+        self.player.setSource(QUrl.fromLocalFile(path))
+        self.cover.setPixmap(cover)
+        self.seek.setValue(0)
+
+    def toggle(self):
+        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.player.pause()
+        else:
+            self.player.play()
+
+    def stop(self):
+        """Stop and release the file."""
+        self.player.stop()
+        self.player.setSource(QUrl())
+
+    def playing(self) -> bool:
+        return self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+
+    def _sync(self):
+        self.play.setIcon(ui_icon("pause" if self.playing() else "play"))
+
+    def _duration(self, d):
+        self.seek.setRange(0, d)
+        self._position(self.player.position())
+
+    def _position(self, p):
+        if not self.seek.isSliderDown():
+            self.seek.setValue(p)
+        self.time.setText(f"{_clock(p)} / {_clock(self.player.duration())}")
+
+
+AudioPreview = _AudioPreview if QMediaPlayer is not None else None

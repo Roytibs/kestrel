@@ -8,9 +8,21 @@ import os
 import sys
 import time
 
-SKIP = {".cache", "node_modules", ".git", ".hg", ".svn", "__pycache__", ".venv", "venv", ".tox",
-        ".mypy_cache", ".npm", ".cargo", ".rustup", "proc", "sys", "dev", "run", "snap", ".steam",
-        ".var", ".gradle", ".m2", "Trash"}
+# Folders not descended into (they are still listed themselves). Shared with core.FileIndex.
+SKIP_NAMES = {".cache", "node_modules", ".git", ".hg", ".svn", "__pycache__", ".venv", "venv", ".tox",
+              ".mypy_cache", ".npm", ".cargo", ".rustup", ".steam", ".var", ".gradle", ".m2"}
+# system folders: only at the root of the filesystem (a ~/dev or ~/run folder is indexed)
+SKIP_AT_ROOT = {"proc", "sys", "dev", "run", "snap"}
+_HOME_TRASH = os.path.join(os.path.expanduser("~"), ".local", "share", "Trash")
+
+
+def skip_dir(path: str, name: str) -> bool:
+    """True if the folder at path (named name) must not be descended into."""
+    if name in SKIP_NAMES or name.startswith(".Trash-") or name == ".Trash":
+        return True    # trash folders of other disks
+    if name in SKIP_AT_ROOT and os.path.dirname(path) == "/":
+        return True
+    return path == _HOME_TRASH
 
 
 def main():
@@ -41,7 +53,7 @@ def main():
                         is_dir = False
                     if is_dir:
                         dirs.append(e.path)
-                        if e.name not in SKIP:
+                        if not skip_dir(e.path, e.name):
                             stack.append(e.path)
                     else:
                         files.append(e.path)

@@ -1,0 +1,372 @@
+"""Kestrel — a pane: tab bar of folder views, tab drag and drop, closed-tab memory."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF
+from PySide6.QtGui import QAction, QCursor, QDrag, QIcon, QMouseEvent
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QMenu, QSizePolicy, QStackedWidget,
+                               QTabBar, QVBoxLayout, QWidget)
+
+from .core import HOME
+from .look import T, icon_for, ui_icon
+from .folderview import FolderView
+from .widgets import tool_button
+
+if TYPE_CHECKING:
+    from .app import MainWindow
+
+
+# --------------------------------------------------------------------------
+# Panneau d'onglets (un « pane »)
+# --------------------------------------------------------------------------
+TAB_MIME = "application/x-kestrel-tab"
+
+
+
+class Pane(QWidget):
+    """A tab pane: a header holding the tab bar (which doubles as the title bar) and a stack
+    of FolderViews. Exposes a QTabWidget-like API; two panes make the split view."""
+    activated = Signal(object)
+
+    def __init__(self, win: "MainWindow", index: int):
+        """Build the header (slots, tab bar, + button) and the view stack."""
+        super().__init__()
+        self.win = win
+        self.pane_index = index
+        self.header = QWidget()
+        self.header.setObjectName("paneHeader")
+        self.header.setFixedHeight(38)
+        hl = QHBoxLayout(self.header)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(0)
+        self.left_slot = QHBoxLayout()
+        self.left_slot.setSpacing(0)
+        self.right_slot = QHBoxLayout()
+        self.right_slot.setSpacing(0)
+        self.bar = QTabBar()
+        self.bar.setObjectName("tabs")
+        self.bar.setTabsClosable(True)
+        self.bar.setMovable(True)
+        self.bar.setExpanding(False)
+        self.bar.setDrawBase(False)
+        self.bar.setDocumentMode(True)
+        self.bar.setElideMode(Qt.ElideRight)
+        self.bar.setUsesScrollButtons(True)
+        self.bar.setIconSize(QSize(16, 16))
+        # 6 px shorter than the header and aligned to its bottom: the tabs' rounded tops stand
+        # free and the selected tab joins the toolbar below (the gap above drags the window)
+        self.bar.setFixedHeight(32)
+        self.bar.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self.bar.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.bar.customContextMenuRequested.connect(self._tab_menu)
+        self.plus = tool_button("plus", "Nouvel onglet",
+                                lambda: self.new_tab(self.current_view().current if self.current_view() else HOME), 16)
+        self.plus.setFixedSize(34, 30)
+        hl.addLayout(self.left_slot)
+        hl.addWidget(self.bar, 0, Qt.AlignBottom)
+        hl.addSpacing(4)
+        hl.addWidget(self.plus)
+        hl.addStretch(1)
+        hl.addLayout(self.right_slot)
+        self.stack = QStackedWidget()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.header)
+        lay.addWidget(self.stack, 1)
+        self.bar.currentChanged.connect(self._current_changed)
+        self.bar.tabMoved.connect(self._tab_moved)
+        self.bar.tabCloseRequested.connect(self.user_close_tab)
+        for w in (self.header, self.bar):
+            w.installEventFilter(self)
+        self._press = None
+        self._synthetic = False
+
+    def _relayout(self):
+        """Force the header layout to recompute the tab bar size."""
+        self.bar.updateGeometry()
+        self.header.layout().invalidate()
+        self.header.layout().activate()
+
+    def showEvent(self, ev):
+        """Relayout the header once shown."""
+        super().showEvent(ev)
+        QTimer.singleShot(0, self._relayout)
+
+    # API de type QTabWidget
+    def count(self):
+        """Return the number of tabs."""
+        return self.bar.count()
+
+    def widget(self, i) -> FolderView:
+        """Return the FolderView of tab i."""
+        return self.stack.widget(i)
+
+    def current_view(self) -> FolderView | None:
+        """Return the current tab's FolderView."""
+        return self.stack.currentWidget()
+
+    currentWidget = current_view
+
+    def currentIndex(self):
+        """Return the current tab index."""
+        return self.bar.currentIndex()
+
+    def setCurrentIndex(self, i):
+        """Make tab i current."""
+        self.bar.setCurrentIndex(i)
+
+    def indexOf(self, w):
+        """Return the tab index of a FolderView."""
+        return self.stack.indexOf(w)
+
+    def tabBar(self):
+        """Return the tab bar."""
+        return self.bar
+
+    def views(self) -> list[FolderView]:
+        """Return all FolderViews, in tab order."""
+        return [self.stack.widget(i) for i in range(self.stack.count())]
+
+    def set_active(self, on: bool):
+        """Mark the pane as active (styling) in split view."""
+        self.bar.setProperty("active", on)
+        self.bar.style().unpolish(self.bar)
+        self.bar.style().polish(self.bar)
+
+    def _current_changed(self, i):
+        """Show the view of the newly selected tab."""
+        if 0 <= i < self.stack.count():
+            self.stack.setCurrentIndex(i)
+        self.activated.emit(self)
+
+    def _focus_current(self):
+        """Make this pane active and give focus to the current tab's view."""
+        self.activated.emit(self)
+        v = self.current_view()
+        if v:
+            v.view().setFocus()
+
+    def _tab_moved(self, frm, to):
+        """Keep the view stack in the same order as the tabs."""
+        w = self.stack.widget(frm)
+        self.stack.removeWidget(w)
+        self.stack.insertWidget(to, w)
+        self.stack.setCurrentIndex(self.bar.currentIndex())
+
+    def new_tab(self, path: str, focus: bool = True, history=None) -> FolderView:
+        """Open a new tab on path, optionally restoring its history, and wire its signals."""
+        v = FolderView(path, self.win.settings)
+        if history:
+            v.history, v.hpos = list(history[0]), history[1]
+            v._update_buttons()
+        self.stack.addWidget(v)
+        i = self.bar.addTab(icon_for(v.current, True), v.title())
+        self.bar.setTabToolTip(i, v.current)
+        v.pathChanged.connect(lambda p, v=v: self._retitle(v, p))
+        v.focused.connect(lambda: self.activated.emit(self))
+        v.selectionChanged.connect(lambda v=v: self.win.on_selection(v))
+        v.openRequested.connect(lambda p: self.new_tab(p, focus=False))
+        v.openFocusedRequested.connect(lambda p: self.new_tab(p, focus=True))
+        v.menuRequested.connect(self.win.show_main_menu)
+        v.bookmarkRequested.connect(self.win.toggle_bookmark)
+        v.lockChanged.connect(lambda on, v=v: self._lock_changed(v, on))
+        v.contextRequested.connect(lambda view, pos, v=v: self.win.context_menu(v, view, pos))
+        v.dropRequested.connect(self.win.run_op)
+        v.set_bookmarked(v.current in self.win.bookmarks)
+        if focus:
+            self.bar.setCurrentIndex(i)
+            v.view().setFocus()
+        QTimer.singleShot(0, self._relayout)
+        return v
+
+    def _retitle(self, v: FolderView, path: str):
+        """Update a tab's title, tooltip and icon after navigation."""
+        i = self.indexOf(v)
+        if i >= 0:
+            self.bar.setTabText(i, v.title())
+            self.bar.setTabToolTip(i, path)
+            self.bar.setTabIcon(i, ui_icon("lock", T["acc"]) if v.locked else icon_for(path, True))
+            QTimer.singleShot(0, self._relayout)
+        v.set_bookmarked(path in self.win.bookmarks)
+        self.win.on_path_changed(v)
+
+    def _lock_changed(self, v: FolderView, on: bool):
+        """Show the lock icon and hide the close button of a locked tab."""
+        i = self.indexOf(v)
+        if i < 0:
+            return
+        self.bar.setTabIcon(i, ui_icon("lock", T["acc"]) if on else icon_for(v.current, True))
+        btn = self.bar.tabButton(i, QTabBar.RightSide)
+        if btn:
+            btn.setVisible(not on)
+
+    def user_close_tab(self, i: int):
+        """Close requested by the user (middle click, cross, Ctrl+W, menu):
+        on the last tab of the main pane without split view, closes Kestrel."""
+        if (self.count() == 1 and 0 <= i < self.count() and self is self.win.panes[0]
+                and not self.win.panes[1].isVisible()):
+            v = self.stack.widget(i)
+            if v.locked:
+                v.toast("Onglet verrouillé — déverrouillez-le pour le fermer")
+                return False
+            self.win.close()
+            return True
+        return self.close_tab(i)
+
+    def close_tab(self, i: int, force: bool = False):
+        """Close tab i unless locked; closing the last tab of the second pane closes the split."""
+        if not (0 <= i < self.count()):
+            return False
+        v = self.stack.widget(i)
+        if v.locked and not force:
+            v.toast("Onglet verrouillé — déverrouillez-le pour le fermer")
+            return False
+        if self.count() <= 1:
+            if self is self.win.panes[1] and self.isVisible():
+                self.win.acts["split"].setChecked(False)
+                self.win.toggle_split(False)
+                return False
+            right = self.win.panes[1]
+            if self is self.win.panes[0] and right.isVisible():
+                # last tab of the left pane: the right pane's tabs take its place and the
+                # split closes (mirror of closing the right pane's last tab)
+                for rv in list(right.views()):
+                    nv = self.new_tab(rv.current, focus=rv is right.current_view(), history=(rv.history, rv.hpos))
+                    if rv.locked:
+                        nv.set_locked(True)
+                for rv in list(right.views())[:-1]:
+                    right.close_tab(right.indexOf(rv), force=True)
+                self.win.acts["split"].setChecked(False)
+                self.win.toggle_split(False)
+                return self.close_tab(self.indexOf(v), force=force)
+            return False
+        self.win.remember_closed(v)
+        self.bar.removeTab(i)
+        self.stack.removeWidget(v)
+        self.stack.setCurrentIndex(self.bar.currentIndex())
+        v.deleteLater()
+        return True
+
+    def move_tab(self, d: int):
+        """Move the current tab left or right by d."""
+        i = self.bar.currentIndex()
+        j = i + d
+        if 0 <= j < self.count():
+            self.bar.moveTab(i, j)
+
+    def close_others(self, keep: int):
+        """Close all unlocked tabs except tab keep."""
+        w = self.widget(keep)
+        for v in self.views():
+            if v is not w and not v.locked:
+                self.close_tab(self.indexOf(v))
+
+    def close_right(self, i: int):
+        """Close unlocked tabs to the right of tab i."""
+        for v in self.views()[i + 1:]:
+            if not v.locked:
+                self.close_tab(self.indexOf(v))
+
+    def close_all(self):
+        """Close all unlocked tabs, keeping a fresh tab on the current folder if needed."""
+        keep = self.current_view().current if self.current_view() else HOME
+        unlocked = [v for v in self.views() if not v.locked]
+        if len(unlocked) == self.count():
+            self.new_tab(keep)
+            unlocked = [v for v in self.views()[:-1]]
+        for v in unlocked:
+            self.close_tab(self.indexOf(v))
+
+    def _tab_menu(self, pos):
+        """Show the tab context menu."""
+        i = self.bar.tabAt(pos)
+        if i < 0:
+            return
+        v = self.widget(i)
+        m = QMenu(self)
+
+        def act(icon, text, slot, sc=None, enabled=True):
+            a = QAction(ui_icon(icon) if icon else QIcon(), text, m)
+            if sc:   # shown only: the window's action of that key does the work
+                a.setShortcut(self.win.acts[sc].shortcut())
+                a.setShortcutContext(Qt.WidgetShortcut)
+            a.setEnabled(enabled)
+            a.triggered.connect(slot)
+            m.addAction(a)
+            return a
+        act("arrow-left", "Décaler l'onglet à gauche", lambda: (self.bar.setCurrentIndex(i), self.move_tab(-1)),
+            "tableft", i > 0)
+        act("arrow-right", "Décaler l'onglet à droite", lambda: (self.bar.setCurrentIndex(i), self.move_tab(1)),
+            "tabright", i < self.count() - 1)
+        m.addSeparator()
+        act("window", "Ouvrir dans une nouvelle fenêtre", lambda: self.win.open_in_window(v.current))
+        act("tab", "Dupliquer l'onglet", lambda: self.new_tab(v.current, history=(v.history, v.hpos)))
+        act("panel-right", "Déplacer vers l'autre panneau", lambda: self.win.move_tab_to_pane(self, i, None))
+        act("lock-open" if v.locked else "lock", "Déverrouiller l'onglet" if v.locked else "Verrouiller l'onglet",
+            lambda: v.set_locked(not v.locked))
+        m.addSeparator()
+        act("close", "Fermer l'onglet", lambda: self.user_close_tab(i), "closetab", not v.locked)
+        act(None, "Fermer les autres onglets", lambda: self.close_others(i))
+        act(None, "Fermer les onglets à droite", lambda: self.close_right(i), None, i < self.count() - 1)
+        act(None, "Fermer tous les onglets", self.close_all, "closealltabs")
+        m.exec(self.bar.mapToGlobal(pos))
+
+    def _start_tab_drag(self, i):
+        """Start dragging tab i out of the tab bar (to another pane or a split)."""
+        # termine le déplacement interne de la barre d'onglets avant le glisser-déposer
+        self._synthetic = True
+        p = self.bar.mapFromGlobal(QCursor.pos())
+        rel = QMouseEvent(QEvent.MouseButtonRelease, QPointF(p), QPointF(QCursor.pos()),
+                          Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        QApplication.sendEvent(self.bar, rel)
+        self._synthetic = False
+        drag = QDrag(self.bar)
+        md = QMimeData()
+        md.setData(TAB_MIME, f"{self.pane_index}:{i}".encode())
+        drag.setMimeData(md)
+        r = self.bar.tabRect(i)
+        if r.isValid():
+            drag.setPixmap(self.bar.grab(r))
+            drag.setHotSpot(QPoint(r.width() // 2, r.height() // 2))
+        drag.exec(Qt.MoveAction)
+        self.win.drop_overlay.hide()
+
+    def eventFilter(self, obj, ev):
+        """Handle header mouse input: tab drag start, middle-click close/new tab,
+        and window move / maximize on empty title-bar areas."""
+        t = ev.type()
+        if self._synthetic:
+            return False
+        if t in (QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseButtonRelease, QEvent.MouseMove):
+            pos = ev.position().toPoint()
+            on_tab = obj is self.bar and self.bar.tabAt(pos) >= 0
+            if t == QEvent.MouseMove and obj is self.bar and self._press is not None and ev.buttons() & Qt.LeftButton:
+                if abs(pos.y() - self._press[1].y()) > 34:
+                    i = self._press[0]
+                    self._press = None
+                    self._start_tab_drag(i)
+                    return True
+                return False
+            if t == QEvent.MouseButtonRelease and ev.button() == Qt.MiddleButton and obj is self.bar:
+                if on_tab:
+                    self.user_close_tab(self.bar.tabAt(pos))
+                else:
+                    self.new_tab(self.current_view().current if self.current_view() else HOME)
+                return True
+            if t == QEvent.MouseButtonRelease:
+                self._press = None
+            if t == QEvent.MouseButtonPress and on_tab and ev.button() == Qt.LeftButton:
+                self._press = (self.bar.tabAt(pos), pos)
+                QTimer.singleShot(0, self._focus_current)
+                return False
+            if not on_tab and t != QEvent.MouseMove and ev.button() == Qt.LeftButton:
+                if t == QEvent.MouseButtonDblClick:
+                    self.win.controls.toggle_max()
+                    return True
+                if t == QEvent.MouseButtonPress:
+                    self.win.start_move()
+                    return True
+        return super().eventFilter(obj, ev)
