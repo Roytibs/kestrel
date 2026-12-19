@@ -17,9 +17,9 @@ jobs:
         # the oldest Python pyproject.toml allows, and a recent one
         python: ["3.9", "3.13"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
 
@@ -28,7 +28,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0 \
-            fonts-dejavu-core ripgrep
+            fonts-dejavu-core ripgrep ffmpeg
 
       - name: PySide6
         run: |
@@ -37,4 +37,6 @@ jobs:
           python -c "import sys, PySide6; print(sys.version); print('PySide6', PySide6.__version__)"
 
       - name: Test suites
+        env:
+          KESTREL_TEST_SLOW: "3"   # timing limits x3 on shared runners
         run: PYTHON=python tools/run_tests.sh

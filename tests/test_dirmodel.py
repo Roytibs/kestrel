@@ -20,6 +20,8 @@ from PySide6.QtWidgets import QApplication
 from PySide6.QtCore import QSettings, Qt, QMimeData, QUrl, QElapsedTimer
 app = QApplication([]); app.setApplicationName("Kestrel"); app.setOrganizationName("Kestrel")
 import time
+# shared CI machines are slower: timing limits are multiplied there (KESTREL_TEST_SLOW=3)
+SLOW = float(os.environ.get("KESTREL_TEST_SLOW", "1"))
 
 
 class QTest:
@@ -116,7 +118,7 @@ clock.start(); v.navigate(big); t_nav = clock.elapsed(); first = m.rowCount()
 while not loaded and clock.elapsed() < 20000: QTest.qWait(20)
 QTest.qWait(200)
 check(f"30 000 fichiers : navigate() rend la main en {t_nav} ms avec {first} lignes déjà là",
-      t_nav < 200, "")
+      t_nav < 200 * SLOW, "")
 check(f"chargement complet signalé à {loaded[0][1] if loaded else '?'} ms", loaded and m.rowCount() == 30000, m.rowCount())
 p = v.proxy; root = v.tree.rootIndex()
 check("ordre naturel (f9 avant f10)", [p.data(p.index(r, 0, root)) for r in range(11)] == [f"f{i}.dat" for i in range(11)])
@@ -149,7 +151,7 @@ gap, last = 0, time.perf_counter(); v.navigate(big)
 t_end = time.perf_counter() + 20
 while not loaded and time.perf_counter() < t_end:
     app.processEvents(); now = time.perf_counter(); gap = max(gap, now - last); last = now; time.sleep(0.002)
-check(f"pause max de l'interface pendant le chargement : {gap*1000:.0f} ms", gap < 0.25)
+check(f"pause max de l'interface pendant le chargement : {gap*1000:.0f} ms", gap < 0.25 * SLOW)
 # partir pendant un chargement
 v.navigate(big); QTest.qWait(5); v.navigate(A); QTest.qWait(1500)
 check("navigation pendant un chargement : pas de mélange", names() == ["deux.txt", "sous-dossier"], names()[:5])

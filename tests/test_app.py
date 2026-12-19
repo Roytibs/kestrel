@@ -318,27 +318,31 @@ rec = w.sidebar.sec_recent
 names = [rec.child(i).text(0) for i in range(rec.childCount())]
 print("Récents :", names[:4])
 assert names[:3] == ["Projets", "Images", "Documents"], names
-# ===== aperçus vidéo + cache freedesktop
-import subprocess as _sp
-vid = os.path.join(tmp, "Images", "clip.mkv")
-_sp.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10", "-t", "2", "-pix_fmt", "yuv420p",
-         "-c:v", "libx264", "-preset", "ultrafast", vid])
-th = look.services()["thumbs"]
-assert th.can_preview(vid)
-th.get(vid)
-for _ in range(80):
-    pump(0.1)
-    if th.cache.get(vid) is not None:
-        break
-pm = th.cache.get(vid)
-print("aperçu vidéo :", None if pm is None else (pm.width(), pm.height()))
-assert pm is not None and pm.width() > 100
-import hashlib as _h
-from PySide6.QtCore import QUrl as _U
-md5 = _h.md5(_U.fromLocalFile(vid).toString(_U.FullyEncoded).encode()).hexdigest()
-cached = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(tmp, ".cache")), "thumbnails", "large", md5 + ".png")
-print("cache freedesktop :", os.path.exists(cached))
-assert os.path.exists(cached)
+# ===== aperçus vidéo + cache freedesktop (ffmpeg needed to make the clip)
+import shutil as _shutil
+if _shutil.which("ffmpeg") is None:
+    print("--   ffmpeg absent : aperçus vidéo non testés")
+else:
+    import subprocess as _sp
+    vid = os.path.join(tmp, "Images", "clip.mkv")
+    _sp.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10", "-t", "2", "-pix_fmt", "yuv420p",
+             "-c:v", "libx264", "-preset", "ultrafast", vid])
+    th = look.services()["thumbs"]
+    assert th.can_preview(vid)
+    th.get(vid)
+    for _ in range(80):
+        pump(0.1)
+        if th.cache.get(vid) is not None:
+            break
+    pm = th.cache.get(vid)
+    print("aperçu vidéo :", None if pm is None else (pm.width(), pm.height()))
+    assert pm is not None and pm.width() > 100
+    import hashlib as _h
+    from PySide6.QtCore import QUrl as _U
+    md5 = _h.md5(_U.fromLocalFile(vid).toString(_U.FullyEncoded).encode()).hexdigest()
+    cached = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(tmp, ".cache")), "thumbnails", "large", md5 + ".png")
+    print("cache freedesktop :", os.path.exists(cached))
+    assert os.path.exists(cached)
 v = w.view(); v.navigate(os.path.join(tmp, "Images")); v.set_level(0); pump(0.5)
 # ===== barre de défilement attrapée près du bord droit (fenêtre sans cadre)
 from PySide6.QtTest import QTest as _QT
