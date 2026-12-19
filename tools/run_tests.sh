@@ -9,7 +9,7 @@ set -u
 cd "$(dirname "$0")/.."
 PYTHON=${PYTHON:-python3}
 export QT_QPA_PLATFORM=offscreen
-SUITES="test_app test_dirmodel test_tree test_fileops test_behaviour test_previews_search test_shortcuts test_options"
+SUITES="test_i18n test_english test_app test_dirmodel test_tree test_fileops test_behaviour test_previews_search test_shortcuts test_options"
 failed=""
 for t in $SUITES; do
     log=$(mktemp)

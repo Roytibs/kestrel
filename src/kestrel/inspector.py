@@ -14,8 +14,14 @@ from PySide6.QtWidgets import (QBoxLayout, QDialog, QFrame, QGraphicsPixmapItem,
                                QVBoxLayout, QWidget)
 
 from .core import human_size, natural_key
+from .i18n import LANG, date_format, date_strftime, tr, tr_n
 from .previews import AudioPreview, CodeHighlighter, PdfPreview, language_of
 from .look import T, VIDEO_EXTS, draw_preview, ext_of, icon_for, services, smooth, ui_icon
+
+
+def _grouped(n: int) -> str:
+    """A byte count with thousands separators ("3 167 970" in French, "3,167,970" in English)."""
+    return f"{n:,}".replace(",", " ") if LANG == "fr" else f"{n:,}"
 
 
 def _tool(icon, tip, slot, checkable=False):
@@ -137,12 +143,12 @@ class Inspector(QFrame):
         hl = QHBoxLayout(self.header)
         hl.setContentsMargins(10, 0, 0, 0)
         hl.setSpacing(2)
-        cap = QLabel("Inspecteur")
+        cap = QLabel(tr("Inspecteur"))
         cap.setObjectName("counter")
-        self.b_pos = _tool("panel-bottom", "Placer l'inspecteur en bas", lambda: self.positionToggled.emit())
-        self.b_fit = _tool("fit", "Ajuster à la fenêtre", lambda: self.viewer.fit())
-        self.b_one = _tool("one", "Taille réelle (1:1)", lambda: self.viewer.actual())
-        self.b_full = _tool("fullscreen", "Plein écran", self._fullscreen)
+        self.b_pos = _tool("panel-bottom", tr("Placer l'inspecteur en bas"), lambda: self.positionToggled.emit())
+        self.b_fit = _tool("fit", tr("Ajuster à la fenêtre"), lambda: self.viewer.fit())
+        self.b_one = _tool("one", tr("Taille réelle (1:1)"), lambda: self.viewer.actual())
+        self.b_full = _tool("fullscreen", tr("Plein écran"), self._fullscreen)
         self.zoom_lbl = QLabel()
         self.zoom_lbl.setObjectName("counter")
         hl.addWidget(cap)
@@ -155,7 +161,7 @@ class Inspector(QFrame):
 
         # --- visionneuses
         self.viewer = ImageViewer()
-        self.viewer.zoomChanged.connect(lambda z: self.zoom_lbl.setText(f"{z * 100:.0f} %"))
+        self.viewer.zoomChanged.connect(lambda z: self.zoom_lbl.setText(tr("{percent} %", percent=f"{z * 100:.0f}")))
         self.text = QPlainTextEdit()
         self.text.setReadOnly(True)
         self.text.setLineWrapMode(QPlainTextEdit.NoWrap)
@@ -265,13 +271,13 @@ class Inspector(QFrame):
             self.info_wrap.setFixedWidth(320)
             self.info_wrap.setMaximumHeight(16777215)
             self.b_pos.setIcon(ui_icon("panel-right"))
-            self.b_pos.setToolTip("Placer l'inspecteur à droite")
+            self.b_pos.setToolTip(tr("Placer l'inspecteur à droite"))
         else:
             self.body.setDirection(QBoxLayout.TopToBottom)
             self.info_wrap.setMinimumWidth(0)
             self.info_wrap.setMaximumWidth(16777215)
             self.b_pos.setIcon(ui_icon("panel-bottom"))
-            self.b_pos.setToolTip("Placer l'inspecteur en bas")
+            self.b_pos.setToolTip(tr("Placer l'inspecteur en bas"))
 
     def eventFilter(self, obj, ev):
         """Let the header drag the window and toggle maximize on double-click."""
@@ -334,7 +340,7 @@ class Inspector(QFrame):
         if self._pdf is not None and self.stack.currentWidget() is self._pdf:
             self._pdf.clear()
         if not path or not os.path.lexists(path):
-            self.title.setText("Aucune sélection")
+            self.title.setText(tr("Aucune sélection"))
             self._set_rows([])
             self.big.clear()
             self.stack.setCurrentWidget(self.big)
@@ -345,28 +351,30 @@ class Inspector(QFrame):
         try:
             st = os.lstat(path)
         except OSError as e:
-            self._set_rows([("Erreur", str(e))])
+            self._set_rows([(tr("Erreur"), str(e))])
             return
         mt = self.mime.mimeTypeForFile(path)
         bt = fi.birthTime()
-        rows = [("Chemin", os.path.dirname(path) or "/"),
-                ("Type", "Dossier" if fi.isDir() else (mt.comment() or mt.name()))]
+        rows = [(tr("Chemin"), os.path.dirname(path) or "/"),
+                (tr("Type"), tr("Dossier") if fi.isDir() else (mt.comment() or mt.name()))]
         if not fi.isDir():
-            rows.append(("Taille", f"{human_size(st.st_size)}  ({st.st_size:,} octets)".replace(",", " ")))
+            rows.append((tr("Taille"), tr("{size}  ({bytes} octets)", size=human_size(st.st_size),
+                                         bytes=_grouped(st.st_size))))
         if bt.isValid():
-            rows.append(("Créé le", bt.toString("dd/MM/yyyy HH:mm")))
-        rows.append(("Modifié le", f"{_dt.datetime.fromtimestamp(st.st_mtime):%d/%m/%Y %H:%M}"))
-        rows.append(("Droits", stat.filemode(st.st_mode)))
+            rows.append((tr("Créé le"), bt.toString(date_format())))
+        rows.append((tr("Modifié le"), _dt.datetime.fromtimestamp(st.st_mtime).strftime(date_strftime())))
+        rows.append((tr("Droits"), stat.filemode(st.st_mode)))
         if fi.isSymLink():
-            rows.append(("Lien vers", fi.symLinkTarget()))
+            rows.append((tr("Lien vers"), fi.symLinkTarget()))
         if fi.isDir():
             try:
                 entries = sorted(os.scandir(path), key=lambda e: (not e.is_dir(), natural_key(e.name)))
             except OSError as e:
                 entries = []
-                rows.append(("Erreur", str(e)))
+                rows.append((tr("Erreur"), str(e)))
             nd = sum(1 for e in entries if e.is_dir())
-            rows.insert(2, ("Contenu", f"{nd} dossier(s), {len(entries) - nd} fichier(s)"))
+            rows.insert(2, (tr("Contenu"), tr_n(nd, "{n} dossier", "{n} dossiers") + ", "
+                            + tr_n(len(entries) - nd, "{n} fichier", "{n} fichiers")))
             self._set_rows(rows)
             self.listing.clear()
             for e in entries[:800]:
@@ -379,7 +387,7 @@ class Inspector(QFrame):
             self._image_tools(False)
             return
         if PdfPreview is not None and mt.name() == "application/pdf" and self.pdf.load(path):
-            rows.insert(3, ("Pages", str(self.pdf.pages())))
+            rows.insert(3, (tr("Pages"), str(self.pdf.pages())))
             self._set_rows(rows)
             self._image_tools(False)
             self.stack.setCurrentWidget(self.pdf)
@@ -390,7 +398,7 @@ class Inspector(QFrame):
             r.setAutoTransform(True)
             sz = r.size()
             if sz.isValid():
-                rows.insert(3, ("Dimensions", f"{sz.width()} × {sz.height()} px"))
+                rows.insert(3, (tr("Dimensions"), f"{sz.width()} × {sz.height()} px"))
                 if sz.width() > 4096 or sz.height() > 4096:
                     r.setScaledSize(sz.scaled(4096, 4096, Qt.KeepAspectRatio))
             img = r.read()
@@ -446,7 +454,7 @@ class Inspector(QFrame):
             pm = services()["thumbs"].get(path)
             if pm is None:
                 self._waiting = path
-                self.big.setText("Création de l'aperçu…")
+                self.big.setText(tr("Création de l'aperçu…"))
                 self.stack.setCurrentWidget(self.big)
                 return
             if not pm.isNull():

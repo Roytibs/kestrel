@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QMe
 
 from .core import HOME, fuzzy_score, human_size, natural_key, open_terminal, pretty_path
 from . import look
+from .i18n import tr
 from .properties import PropertiesDialog
 from . import devices
 from .look import T, SidebarDelegate, color_icon, icon_for, smooth, ui_icon
@@ -43,13 +44,13 @@ class Sidebar(QWidget):
         logo.setPixmap(QApplication.windowIcon().pixmap(20, 20))
         hl.addWidget(logo)
         hl.addStretch(1)
-        self.b_collapse = tool_button("sidebar", "Masquer la barre latérale", size=17, action="sidebar")
+        self.b_collapse = tool_button("sidebar", tr("Masquer la barre latérale"), size=17, action="sidebar")
         hl.addWidget(self.b_collapse)
         head.installEventFilter(self)
         self.head = head
         self.filter = QLineEdit()
         self.filter.setObjectName("sideFilter")
-        self.filter.setPlaceholderText("Filtrer…")
+        self.filter.setPlaceholderText(tr("Filtrer…"))
         self.filter.addAction(ui_icon("search", T["dim"]), QLineEdit.LeadingPosition)
         self.filter.setClearButtonEnabled(True)
         self.filter.textChanged.connect(self._apply_filter)
@@ -110,26 +111,28 @@ class Sidebar(QWidget):
         """Rebuild all sections, restoring expanded and hidden state."""
         expanded = self.win.settings.value("sideExpanded", ["bookmarks", "storage", "places"], list) or []
         self.tree.clear()
-        rec = self._section("recents", "Récents", "clock")
+        rec = self._section("recents", tr("Récents"), "clock")
         self.sec_recent = rec
         self._fill_recents()
-        bm = self._section("bookmarks", "Favoris", "bookmark")
+        bm = self._section("bookmarks", tr("Favoris"), "bookmark")
         for p in self.win.bookmarks:
             self._entry(bm, os.path.basename(p.rstrip("/")) or p, p, icon_for(p, True))
-        stg = self._section("storage", "Stockage", "drive")
+        stg = self._section("storage", tr("Stockage"), "drive")
         self._fill_storage(stg)
-        pl = self._section("places", "Emplacements", "places")
+        pl = self._section("places", tr("Emplacements"), "places")
         loc = QStandardPaths.writableLocation
-        for label, kind in (("Bureau", QStandardPaths.DesktopLocation), ("Téléchargements", QStandardPaths.DownloadLocation),
-                            ("Documents", QStandardPaths.DocumentsLocation), ("Musique", QStandardPaths.MusicLocation),
-                            ("Images", QStandardPaths.PicturesLocation), ("Vidéos", QStandardPaths.MoviesLocation)):
+        # display labels only: the folders themselves come from the XDG user dirs
+        for label, kind in ((tr("Bureau"), QStandardPaths.DesktopLocation),
+                            (tr("Téléchargements"), QStandardPaths.DownloadLocation),
+                            (tr("Documents"), QStandardPaths.DocumentsLocation), (tr("Musique"), QStandardPaths.MusicLocation),
+                            (tr("Images"), QStandardPaths.PicturesLocation), (tr("Vidéos"), QStandardPaths.MoviesLocation)):
             p = loc(kind)
             if p and p != HOME and os.path.isdir(p):
                 self._entry(pl, label, p, icon_for(p, True))
-        self._entry(pl, os.path.basename(HOME) or "Dossier personnel", HOME, color_icon("home"))
+        self._entry(pl, os.path.basename(HOME) or tr("Dossier personnel"), HOME, color_icon("home"))
         trash = os.path.join(HOME, ".local/share/Trash/files")
         if os.path.isdir(trash):
-            self._trash_item = self._entry(pl, "Corbeille", trash, look.trash_icon())
+            self._trash_item = self._entry(pl, tr("Corbeille"), trash, look.trash_icon())
             # icône vide / pleine tenue à jour
             if getattr(self, "_trash_watch", None) is None:
                 self._trash_watch = QFileSystemWatcher([trash], self)
@@ -156,7 +159,7 @@ class Sidebar(QWidget):
             total = vol.bytesTotal()
             frac = 1 - vol.bytesAvailable() / total if total else 0
             it = self._entry(stg, name, mp, icon, frac)
-            tip = f"{mp}\n{human_size(vol.bytesAvailable())} libres sur {human_size(total)}"
+            tip = mp + "\n" + tr("{free} libres sur {total}", free=human_size(vol.bytesAvailable()), total=human_size(total))
             if dev is not None:
                 tip += f"\n{dev.path} · {dev.fstype}{' · ' + dev.model if dev.model else ''}"
             it.setToolTip(0, tip)
@@ -164,7 +167,7 @@ class Sidebar(QWidget):
         root = QStorageInfo.root()
         if root.isValid():
             rdev = devices.device_for_mount("/", self.devices)
-            it = add_volume("Système", "/", color_icon("drive"), rdev)
+            it = add_volume(tr("Système"), "/", color_icon("drive"), rdev)
             if rdev is not None:
                 it.setData(0, D.DEVICE, rdev.path)
             seen.add("/")
@@ -184,7 +187,7 @@ class Sidebar(QWidget):
                 it = self._entry(stg, d.display_name(), "device:" + d.path, color_icon(kind))
                 it.setData(0, D.UNMOUNTED, True)
                 it.setToolTip(0, f"{d.path} · {d.fstype} · {human_size(d.size)}"
-                                 f"{' · ' + d.model if d.model else ''}\nNon monté : cliquer pour l'ouvrir")
+                                 f"{' · ' + d.model if d.model else ''}\n" + tr("Non monté : cliquer pour l'ouvrir"))
             it.setData(0, D.DEVICE, d.path)
         known = {d.path for d in self.devices}
         # autres volumes montés (partages réseau, montages sans lsblk…)
@@ -231,7 +234,7 @@ class Sidebar(QWidget):
         for p in [p for p in self.win.recent_dirs if os.path.isdir(p)][:12]:
             label = os.path.basename(p.rstrip("/")) or p
             if p == HOME:
-                label = os.path.basename(HOME) or "Dossier personnel"
+                label = os.path.basename(HOME) or tr("Dossier personnel")
             it = self._entry(rec, label, p, icon_for(p, True))
             it.setToolTip(0, pretty_path(p))
 
@@ -294,7 +297,7 @@ class Sidebar(QWidget):
         m = QMenu(self)
         if it is not None and it.data(0, SidebarDelegate.KIND) == "section":
             key = it.data(0, SidebarDelegate.PATH)
-            act = m.addAction(ui_icon("eye-off"), f"Masquer la section « {it.text(0)} »")
+            act = m.addAction(ui_icon("eye-off"), tr("Masquer la section « {name} »", name=it.text(0)))
             act.setCheckable(True)
             act.setChecked(bool(it.data(0, Qt.UserRole + 9)))
             act.toggled.connect(lambda on, k=key: self._hide_section(k, on))
@@ -306,49 +309,49 @@ class Sidebar(QWidget):
             if dev is not None and not dev.system:
                 if mounted:
                     if dev.removable:   # démonter + mettre hors tension : on peut débrancher
-                        m.addAction(ui_icon("eject"), "Enlever en toute sécurité", lambda: w.eject_device(dev))
+                        m.addAction(ui_icon("eject"), tr("Enlever en toute sécurité"), lambda: w.eject_device(dev))
                     else:               # disque interne : il reste branché
-                        m.addAction(ui_icon("eject"), "Démonter", lambda: w.unmount_device(dev))
+                        m.addAction(ui_icon("eject"), tr("Démonter"), lambda: w.unmount_device(dev))
                 else:
-                    m.addAction(ui_icon("drive"), "Monter", lambda: w.mount_device(dev, None))
+                    m.addAction(ui_icon("drive"), tr("Monter"), lambda: w.mount_device(dev, None))
                 m.addSeparator()
                 ok, why = devices.can_format(dev)
-                fa = m.addAction(ui_icon("format"), "Formater…", lambda: w.format_device(dev))
+                fa = m.addAction(ui_icon("format"), tr("Formater…"), lambda: w.format_device(dev))
                 fa.setEnabled(ok)
                 if not ok:
-                    fa.setText(f"Formater… ({why})")
+                    fa.setText(tr("Formater… ({why})", why=why))
                 pm = devices.partition_manager_cmd(dev)
-                pa = m.addAction(ui_icon("drive"), "Re-formater ou modifier avec le gestionnaire de partitions",
+                pa = m.addAction(ui_icon("drive"), tr("Re-formater ou modifier avec le gestionnaire de partitions"),
                                  lambda: w.launch_detached(pm))
                 pa.setEnabled(bool(pm))
                 if not pm:
-                    pa.setText("Gestionnaire de partitions (non installé : partitionmanager)")
+                    pa.setText(tr("Gestionnaire de partitions (non installé : partitionmanager)"))
                 m.addSeparator()
             if mounted:
-                m.addAction(ui_icon("tab"), "Ouvrir dans un nouvel onglet", lambda: self.navigate.emit(p, True))
-                m.addAction(ui_icon("window"), "Ouvrir dans une nouvelle fenêtre", lambda: w.open_in_window(p))
-                m.addAction(ui_icon("columns"), "Ouvrir dans le panneau scindé", lambda: w.open_in_split(p))
-                m.addAction(ui_icon("terminal"), "Ouvrir un terminal ici", lambda: open_terminal(p))
+                m.addAction(ui_icon("tab"), tr("Ouvrir dans un nouvel onglet"), lambda: self.navigate.emit(p, True))
+                m.addAction(ui_icon("window"), tr("Ouvrir dans une nouvelle fenêtre"), lambda: w.open_in_window(p))
+                m.addAction(ui_icon("columns"), tr("Ouvrir dans le panneau scindé"), lambda: w.open_in_split(p))
+                m.addAction(ui_icon("terminal"), tr("Ouvrir un terminal ici"), lambda: open_terminal(p))
                 if p in w.bookmarks:
-                    m.addAction(ui_icon("bookmark"), "Retirer des favoris", lambda: w.toggle_bookmark(p))
+                    m.addAction(ui_icon("bookmark"), tr("Retirer des favoris"), lambda: w.toggle_bookmark(p))
                 else:
-                    m.addAction(ui_icon("bookmark"), "Ajouter aux favoris", lambda: w.toggle_bookmark(p))
-                m.addAction(ui_icon("info"), "Propriétés", lambda: PropertiesDialog(w, [p]).show())
+                    m.addAction(ui_icon("bookmark"), tr("Ajouter aux favoris"), lambda: w.toggle_bookmark(p))
+                m.addAction(ui_icon("info"), tr("Propriétés"), lambda: PropertiesDialog(w, [p]).show())
             if dev is not None and not dev.system:
                 m.addSeparator()
                 hidden = list(w.settings.value("hiddenDrives", [], list) or [])
-                act = m.addAction(ui_icon("eye-off"), "Cacher")
+                act = m.addAction(ui_icon("eye-off"), tr("Cacher"))
                 act.setCheckable(True)
                 act.setChecked(dev.key in hidden)
                 act.toggled.connect(lambda on, k=dev.key: self._hide_drive(k, on))
             sec = it.parent()
             if sec is not None:
-                act = m.addAction(ui_icon("eye-off"), f"Masquer la section « {sec.text(0)} »")
+                act = m.addAction(ui_icon("eye-off"), tr("Masquer la section « {name} »", name=sec.text(0)))
                 act.setCheckable(True)
                 act.setChecked(bool(sec.data(0, Qt.UserRole + 9)))
                 act.toggled.connect(lambda on, k=sec.data(0, SidebarDelegate.PATH): self._hide_section(k, on))
         m.addSeparator()
-        sh = m.addAction(ui_icon("eye"), "Afficher les éléments cachés")
+        sh = m.addAction(ui_icon("eye"), tr("Afficher les éléments cachés"))
         sh.setCheckable(True)
         sh.setChecked(self.show_hidden)
         sh.toggled.connect(self._set_show_hidden)

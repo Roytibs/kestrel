@@ -6,7 +6,8 @@ A fast, keyboard-friendly file manager for Linux, written in Python with Qt (PyS
 
 Kestrel borrows the ergonomics of File Pilot (tabs in the title bar, split view, instant
 "Go to", command palette, batch rename, preview panel) but is written from scratch. The user
-interface is in French.
+interface is in French or English: it follows the system language, or the choice in
+Options → General.
 
 ![Kestrel](docs/screenshots/kestrel.png)
 
@@ -111,6 +112,8 @@ QT_QPA_PLATFORM=offscreen python3 tests/test_behaviour.py # tabs, batch rename, 
 QT_QPA_PLATFORM=offscreen python3 tests/test_previews_search.py  # previews, search in contents
 QT_QPA_PLATFORM=offscreen python3 tests/test_shortcuts.py # shortcut editor
 QT_QPA_PLATFORM=offscreen python3 tests/test_options.py   # Options window, main menu
+python3 tests/test_i18n.py                                 # every text translated (reads the source)
+QT_QPA_PLATFORM=offscreen python3 tests/test_english.py   # English interface, no French left
 ```
 
 The tests run headless in a temporary `HOME`. `test_app.py` uses fake `lsblk` and

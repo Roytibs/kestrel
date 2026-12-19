@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBo
 
 from .core import (APP_NAME, HOME, BatchRenameDialog, clean_env, FileOpWorker, OpBridge,
                    open_terminal, unique_dest)
+from .i18n import tr, tr_n
 from .opdialog import FileOpDialog
 from .properties import AppChooser, PropertiesDialog, set_default_app
 from . import archive, devices
@@ -32,7 +33,7 @@ class FileActionsMixin:
     def _run_chain(self, cmds, on_done):
         """Run device commands in sequence and call on_done(ok, err, out)."""
         if not cmds:
-            QMessageBox.warning(self, APP_NAME, "Outil introuvable : installez udisks2 (udisksctl).")
+            QMessageBox.warning(self, APP_NAME, tr("Outil introuvable : installez udisks2 (udisksctl)."))
             return
         chain = devices.CommandChain(cmds, self)
         chain.finished.connect(on_done)
@@ -51,7 +52,7 @@ class FileActionsMixin:
         """Mount a device, then call then(mountpoint) on success."""
         def done(ok, err, out):
             if not ok:
-                QMessageBox.warning(self, APP_NAME, f"Impossible de monter « {dev.display_name()} » :\n{err}")
+                QMessageBox.warning(self, APP_NAME, tr("Impossible de monter « {name} » :\n{error}", name=dev.display_name(), error=err))
                 return
             mp = devices.parse_mounted_path(out)
             if not mp:
@@ -70,9 +71,9 @@ class FileActionsMixin:
         def done(ok, err, _out):
             self.sidebar.refresh()
             if ok:
-                self.toast(f"« {name} » démonté")
+                self.toast(tr("« {name} » démonté", name=name))
             else:
-                QMessageBox.warning(self, APP_NAME, f"Impossible de démonter « {name} » :\n{err}")
+                QMessageBox.warning(self, APP_NAME, tr("Impossible de démonter « {name} » :\n{error}", name=name, error=err))
         self._run_chain([devices.unmount_cmd(dev)], done)
 
     def eject_device(self, dev):
@@ -85,16 +86,16 @@ class FileActionsMixin:
         def done(ok, err, _out):
             self.sidebar.refresh()
             if ok:
-                self.toast(f"« {name} » peut être retiré en toute sécurité")
+                self.toast(tr("« {name} » peut être retiré en toute sécurité", name=name))
             else:
-                QMessageBox.warning(self, APP_NAME, f"Impossible d'éjecter « {name} » :\n{err}")
+                QMessageBox.warning(self, APP_NAME, tr("Impossible d'éjecter « {name} » :\n{error}", name=name, error=err))
         self._run_chain(devices.eject_cmds(dev, devs), done)
 
     def format_device(self, dev):
         """Ask for format options, then unmount, format and remount a device."""
         ok, why = devices.can_format(dev)
         if not ok:
-            QMessageBox.information(self, APP_NAME, f"Formatage impossible : {why}.")
+            QMessageBox.information(self, APP_NAME, tr("Formatage impossible : {reason}.", reason=why))
             return
         dlg = devices.FormatDialog(self, dev)
         if dlg.exec() != QDialog.Accepted:
@@ -102,8 +103,9 @@ class FileActionsMixin:
         fstype, label, erase = dlg.values()
         self._leave_mounts(dev.mountpoints)
         cmds = ([devices.unmount_cmd(dev)] if dev.mountpoints else []) + [devices.format_cmd(dev, fstype, label, erase)]
-        busy = QProgressDialog(f"Formatage de « {dev.display_name()} » en {fstype}…", None, 0, 0, self)
-        busy.setWindowTitle("Formatage")
+        busy = QProgressDialog(tr("Formatage de « {name} » en {fstype}…", name=dev.display_name(), fstype=fstype),
+                               None, 0, 0, self)
+        busy.setWindowTitle(tr("Formatage"))
         busy.setWindowModality(Qt.WindowModal)
         busy.setMinimumDuration(0)
         busy.show()
@@ -114,9 +116,9 @@ class FileActionsMixin:
             busy.deleteLater()
             if not ok:
                 self.sidebar.refresh()
-                QMessageBox.warning(self, APP_NAME, f"Le formatage a échoué :\n{err}")
+                QMessageBox.warning(self, APP_NAME, tr("Le formatage a échoué :\n{error}", error=err))
                 return
-            self.toast(f"Volume formaté en {fstype}")
+            self.toast(tr("Volume formaté en {fstype}", fstype=fstype))
             QTimer.singleShot(800, lambda: self.mount_device(
                 next((d for d in devices.list_devices() if d.path == dev.path), dev),
                 lambda mp: self.view().navigate(mp)))
@@ -125,8 +127,8 @@ class FileActionsMixin:
     def move_to_new_folder(self, paths):
         """Move paths into a new folder created next to them."""
         here = os.path.dirname(paths[0])
-        name, ok = QInputDialog.getText(self, "Déplacer vers un nouveau dossier", "Nom du nouveau dossier :",
-                                        text="Nouveau dossier")
+        name, ok = QInputDialog.getText(self, tr("Déplacer vers un nouveau dossier"), tr("Nom du nouveau dossier :"),
+                                        text=tr("Nouveau dossier"))
         name = name.strip()
         if not ok or not name or "/" in name:
             return
@@ -147,29 +149,29 @@ class FileActionsMixin:
         here = os.path.dirname(os.path.normpath(paths[0]))
         dest = dest or unique_dest(here, f"{archive.default_archive_name(paths)}.{fmt}")
         self._run_archive(archive.ArchiveWorker("compress", paths=paths, dest=dest, fmt=fmt),
-                          "Compression", os.path.dirname(dest))
+                          tr("Compression"), os.path.dirname(dest))
 
     def compress_dialog(self, paths):
         """Ask for archive name, format and folder, then compress."""
         dlg = QDialog(self)
-        dlg.setWindowTitle("Compresser")
+        dlg.setWindowTitle(tr("Compresser"))
         lay = QFormLayout(dlg)
         name = QLineEdit(archive.default_archive_name(paths))
         fmt = QComboBox()
         for k, label in archive.compress_formats():
             fmt.addItem(label, k)
         folder = QLineEdit(os.path.dirname(os.path.normpath(paths[0])))
-        browse = QPushButton("Parcourir…")
+        browse = QPushButton(tr("Parcourir…"))
         row = QHBoxLayout()
         row.addWidget(folder, 1)
         row.addWidget(browse)
         browse.clicked.connect(lambda: folder.setText(
-            QFileDialog.getExistingDirectory(dlg, "Dossier de destination", folder.text()) or folder.text()))
-        lay.addRow("Nom de l'archive :", name)
-        lay.addRow("Format :", fmt)
-        lay.addRow("Dossier :", row)
+            QFileDialog.getExistingDirectory(dlg, tr("Dossier de destination"), folder.text()) or folder.text()))
+        lay.addRow(tr("Nom de l'archive :"), name)
+        lay.addRow(tr("Format :"), fmt)
+        lay.addRow(tr("Dossier :"), row)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("Compresser")
+        bb.button(QDialogButtonBox.Ok).setText(tr("Compresser"))
         bb.accepted.connect(dlg.accept)
         bb.rejected.connect(dlg.reject)
         lay.addRow(bb)
@@ -182,18 +184,18 @@ class FileActionsMixin:
             n = n[: -len(f) - 1]
         d = folder.text().strip()
         if not os.path.isdir(d):
-            QMessageBox.warning(self, APP_NAME, "Dossier de destination introuvable.")
+            QMessageBox.warning(self, APP_NAME, tr("Dossier de destination introuvable."))
             return
         self.compress(paths, f, unique_dest(d, f"{n}.{f}"))
 
     def extract(self, archives, dest_dir, subfolder="auto"):
         """Extract archives into dest_dir."""
         self._run_archive(archive.ArchiveWorker("extract", archives=archives, dest_dir=dest_dir, subfolder=subfolder),
-                          "Extraction", dest_dir)
+                          tr("Extraction"), dest_dir)
 
     def extract_to(self, archives):
         """Ask for a destination folder, then extract."""
-        d = QFileDialog.getExistingDirectory(self, "Extraire vers", os.path.dirname(archives[0]))
+        d = QFileDialog.getExistingDirectory(self, tr("Extraire vers"), os.path.dirname(archives[0]))
         if d:
             self.extract(archives, d, "auto")
 
@@ -201,7 +203,7 @@ class FileActionsMixin:
         """Run an archive worker in a thread with a progress dialog."""
         thread = QThread(self)
         worker.moveToThread(thread)
-        dlg = QProgressDialog("Préparation…", "Annuler", 0, 1000, self)
+        dlg = QProgressDialog(tr("Préparation…"), tr("Annuler"), 0, 1000, self)
         dlg.setWindowTitle(title)
         dlg.setMinimumDuration(400)
         dlg.setAutoClose(True)
@@ -219,10 +221,11 @@ class FileActionsMixin:
             bridge.deleteLater()
             services()["stats"].forget_under(dst)
             if errors:
-                QMessageBox.warning(self, APP_NAME, f"{title} :\n\n" + "\n".join(errors[:20]))
+                QMessageBox.warning(self, APP_NAME, tr("{title} :", title=title) + "\n\n" + "\n".join(errors[:20]))
             names = [os.path.basename(r) for r in worker.results]
             if names:
-                self.toast(f"{title} terminée : {', '.join(names[:3])}{'…' if len(names) > 3 else ''}")
+                self.toast(tr("{title} terminée : {names}", title=title,
+                              names=", ".join(names[:3]) + ("…" if len(names) > 3 else "")))
                 v = self.view()
                 if os.path.normpath(v.current) == os.path.normpath(dst):
                     QTimer.singleShot(400, lambda: v.select_names(names))
@@ -265,7 +268,9 @@ class FileActionsMixin:
         md.setData("application/x-kde-cutselection", b"1" if cut else b"0")
         md.setText("\n".join(paths))
         QApplication.clipboard().setMimeData(md)
-        self.toast(f"{len(paths)} élément(s) {'coupé(s)' if cut else 'copié(s)'}")
+        n = len(paths)
+        self.toast(tr_n(n, "{n} élément coupé", "{n} éléments coupés") if cut
+                   else tr_n(n, "{n} élément copié", "{n} éléments copiés"))
 
     def paste(self):
         """Paste clipboard files into the current folder (move if they were cut)."""
@@ -297,8 +302,15 @@ class FileActionsMixin:
         if paths:
             self.run_op("move" if move else "copy", paths, self.other_pane().current_view().current)
 
-    OP_TITLES = {"copy": "Copie", "move": "Déplacement", "trash": "Mise à la corbeille",
-                 "delete": "Suppression"}
+    OP_TITLES = {"copy": tr("Copie"), "move": tr("Déplacement"), "trash": tr("Mise à la corbeille"),
+                 "delete": tr("Suppression")}
+    # dialog heading per operation: (one item, several items)
+    OP_HEADINGS = {
+        "copy": (tr("Copie de « {name} » vers {dest}"), tr("Copie de {n} éléments vers {dest}")),
+        "move": (tr("Déplacement de « {name} » vers {dest}"), tr("Déplacement de {n} éléments vers {dest}")),
+        "trash": (tr("Mise à la corbeille de « {name} »"), tr("Mise à la corbeille de {n} éléments")),
+        "delete": (tr("Suppression de « {name} »"), tr("Suppression de {n} éléments")),
+    }
 
     def run_op(self, op: str, paths: list[str], dst: str = ""):
         """Run a copy, move, trash or delete in a worker thread with a progress dialog
@@ -311,9 +323,9 @@ class FileActionsMixin:
         title = self.OP_TITLES.get(op, op)
         names = [os.path.basename(os.path.normpath(p)) for p in paths]
         where = dst or self.view().current
-        what = f"« {names[0]} »" if len(names) == 1 else f"{len(names)} éléments"
-        heading = f"{title} de {what}" + (f" vers {os.path.basename(dst.rstrip('/')) or dst}"
-                                          if op in ("copy", "move") else "")
+        one, many = self.OP_HEADINGS.get(op, (title, title))
+        heading = (one if len(names) == 1 else many).format(
+            name=names[0], n=len(names), dest=os.path.basename(dst.rstrip("/")) or dst)
         dlg = FileOpDialog(self, title, heading, by_bytes=op in ("copy", "move"))
         dlg.cancelRequested.connect(lambda: setattr(worker, "cancelled", True))
         dlg.pauseToggled.connect(lambda on: setattr(worker, "paused", on))
@@ -331,23 +343,26 @@ class FileActionsMixin:
             for p in paths:
                 stats.forget_under(os.path.dirname(os.path.normpath(p)))
             if errors:
-                QMessageBox.warning(self, APP_NAME, f"{title} : certaines opérations ont échoué :\n\n"
+                QMessageBox.warning(self, APP_NAME, tr("{title} : certaines opérations ont échoué :", title=title) + "\n\n"
                                     + "\n".join(errors[:20]))
             if op == "trash":
                 done = len(paths) - len(worker.failed) - len(errors)
                 if worker.failed and not worker.cancelled:
                     r = QMessageBox.question(self, APP_NAME,
-                                             f"{len(worker.failed)} élément(s) n'ont pas pu aller à la corbeille.\n"
-                                             "Les supprimer définitivement ?")
+                                             tr_n(len(worker.failed),
+                                                  "{n} élément n'a pas pu aller à la corbeille.\n"
+                                                  "Le supprimer définitivement ?",
+                                                  "{n} éléments n'ont pas pu aller à la corbeille.\n"
+                                                  "Les supprimer définitivement ?"))
                     if r == QMessageBox.Yes:
                         self.run_op("delete", worker.failed)
                 if done > 0:
-                    self.toast(f"{done} élément(s) mis à la corbeille")
+                    self.toast(tr_n(done, "{n} élément mis à la corbeille", "{n} éléments mis à la corbeille"))
             elif op == "delete":
                 if not worker.cancelled and not errors:
-                    self.toast(f"{len(paths)} élément(s) supprimé(s)")
+                    self.toast(tr_n(len(paths), "{n} élément supprimé", "{n} éléments supprimés"))
             elif worker.cancelled:
-                self.toast(f"{title} annulée")
+                self.toast(tr("{title} annulée", title=title))
             else:
                 v = self.view()
                 if v.current == dst:
@@ -368,8 +383,11 @@ class FileActionsMixin:
         paths = self.view().selected_paths()
         if not paths:
             return
-        what = os.path.basename(paths[0]) if len(paths) == 1 else f"ces {len(paths)} éléments"
-        r = QMessageBox.warning(self, APP_NAME, f"Supprimer définitivement {what} ?\nCette action est irréversible.",
+        if len(paths) == 1:
+            msg = tr("Supprimer définitivement {name} ?\nCette action est irréversible.", name=os.path.basename(paths[0]))
+        else:
+            msg = tr("Supprimer définitivement ces {n} éléments ?\nCette action est irréversible.", n=len(paths))
+        r = QMessageBox.warning(self, APP_NAME, msg,
                                 QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
         if r == QMessageBox.Yes:
             self.run_op("delete", paths)
@@ -406,8 +424,8 @@ class FileActionsMixin:
     def _new_item(self, folder: bool):
         """Ask for a name and create a folder or an empty file."""
         v = self.view()
-        name, ok = QInputDialog.getText(self, APP_NAME, "Nom du dossier :" if folder else "Nom du fichier :",
-                                        text="Nouveau dossier" if folder else "nouveau.txt")
+        name, ok = QInputDialog.getText(self, APP_NAME, tr("Nom du dossier :") if folder else tr("Nom du fichier :"),
+                                        text=tr("Nouveau dossier") if folder else tr("nouveau.txt"))
         if not ok or not name.strip():
             return
         target = unique_dest(v.current, name.strip())
@@ -425,7 +443,7 @@ class FileActionsMixin:
         """Copy the selected paths as text."""
         paths = self.view().selected_paths() or [self.view().current_path() or self.view().current]
         QApplication.clipboard().setText("\n".join(paths))
-        self.toast("Chemin copié")
+        self.toast(tr("Chemin copié"))
 
     def open_with(self):
         """Choose an application to open the selection with."""
@@ -434,19 +452,19 @@ class FileActionsMixin:
         if not paths:
             return
         mt = QMimeDatabase().mimeTypeForFile(paths[0])
-        label = os.path.basename(paths[0]) if len(paths) == 1 else f"{len(paths)} éléments"
+        label = os.path.basename(paths[0]) if len(paths) == 1 else tr("{n} éléments", n=len(paths))
         dlg = AppChooser(self, mt.name(), mt.comment(), label, open_mode=True)
         if dlg.exec() == QDialog.Accepted and dlg.chosen():
             app = dlg.chosen()
             if dlg.remember.isChecked():
                 set_default_app(app, mt.name())
             if not app.launch(paths):
-                QMessageBox.warning(self, APP_NAME, f"Impossible de lancer {app.name}.")
+                QMessageBox.warning(self, APP_NAME, tr("Impossible de lancer {app}.", app=app.name))
 
     def terminal(self):
         """Open a terminal in the current folder."""
         if not open_terminal(self.view().current):
-            QMessageBox.information(self, APP_NAME, "Aucun terminal trouvé.")
+            QMessageBox.information(self, APP_NAME, tr("Aucun terminal trouvé."))
 
     def properties(self):
         """Show the properties dialog for the selection or the folder."""

@@ -14,8 +14,18 @@ the code and its comments.
     the icons, is part of it.
 - **Linux only.** Devices (UDisks2, lsblk), trash, thumbnails, tags (xattr) and MIME
   associations all follow freedesktop conventions. No portability layer was written.
-- **French user interface, English code documentation.**
-  - Strings are hard-coded in French; there is no i18n layer yet.
+- **French source texts, English as a translation** (after 1.5.21).
+  - Interface texts are written in French in the code and pass through `i18n.tr()`; the
+    English texts live in `lang_en.py`, a dict keyed by the French text. No gettext / Qt
+    Linguist toolchain: one target language, a dict is enough, and the French texts stay
+    readable where they are used.
+  - Values go in named placeholders (`tr("{n} fichiers", n=n)`) and counts through
+    `tr_n()`, since French and English differ on the plural of 0.
+  - The language is fixed at startup (before any window exists), so module-level labels can
+    be translated at import; changing it in Options applies at the next start.
+  - `tests/test_i18n.py` reads the source: every French-looking literal must go through
+    `tr()` (or be marked `# i18n: no`) and every `tr()` text needs an English entry with the
+    same placeholders.
   - Docstrings and repository documentation are in English (from 1.5.18).
   - Older `#` comments in the code are still in French.
 

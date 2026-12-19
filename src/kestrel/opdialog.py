@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QProgressBar, QPush
                                QVBoxLayout, QWidget)
 
 from .core import human_size
+from .i18n import LANG, tr, tr_n
 from .look import T, ui_icon
 
 SHOW_AFTER_MS = 400
@@ -34,7 +35,8 @@ def _duration(s: float) -> str:
 
 
 def _count(n: int) -> str:
-    return f"{n:,}".replace(",", " ")
+    s = f"{n:,}"
+    return s.replace(",", " ") if LANG == "fr" else s
 
 
 class SpeedGraph(QWidget):
@@ -96,11 +98,11 @@ class FileOpDialog(QDialog):
         self.heading = QLabel(heading)
         self.heading.setObjectName("fileopHeading")
         self.heading.setWordWrap(True)
-        self.percent = QLabel("0 %")
+        self.percent = QLabel(tr("{pct} %", pct=0))
         self.percent.setObjectName("fileopPercent")
         self.percent.setAlignment(Qt.AlignRight | Qt.AlignTop)
         self._title = title
-        self.current = QLabel("Préparation…")
+        self.current = QLabel(tr("Préparation…"))
         self.current.setObjectName("fileopCurrent")
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
@@ -117,9 +119,9 @@ class FileOpDialog(QDialog):
         self.left.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.graph = SpeedGraph()
         self.graph.setVisible(by_bytes)
-        self.b_pause = QPushButton(ui_icon("pause"), "Pause")
+        self.b_pause = QPushButton(ui_icon("pause"), tr("Pause"))
         self.b_pause.clicked.connect(self._toggle_pause)
-        self.b_cancel = QPushButton(ui_icon("close"), "Annuler")
+        self.b_cancel = QPushButton(ui_icon("close"), tr("Annuler"))
         self.b_cancel.clicked.connect(self._cancel)
         for b in (self.b_pause, self.b_cancel):
             b.setAutoDefault(False)   # Enter must not pause or cancel by surprise
@@ -171,17 +173,19 @@ class FileOpDialog(QDialog):
             self.current.setToolTip(name)
         if self.by_bytes and total:
             self.bar.setValue(int(1000 * done / total))
-            self.amount.setText(f"{human_size(done)} sur {human_size(total)}")
+            self.amount.setText(tr("{done} sur {total}", done=human_size(done), total=human_size(total)))
         elif ftotal:
             self.bar.setValue(int(1000 * fdone / ftotal))
-            self.amount.setText(f"{_count(fdone)} sur {_count(ftotal)} éléments")
+            self.amount.setText(tr("{done} sur {total} éléments", done=_count(fdone), total=_count(ftotal)))
         pct = self.bar.value() // 10
-        if self.percent.text() != f"{pct} %":
-            self.percent.setText(f"{pct} %")
-            self.setWindowTitle(f"{pct} % — {self._title}")   # also seen in the taskbar
+        pct_text = tr("{pct} %", pct=pct)
+        if self.percent.text() != pct_text:
+            self.percent.setText(pct_text)
+            self.setWindowTitle(f"{pct_text} — {self._title}")   # also seen in the taskbar
         if self.by_bytes and ftotal:
-            self.files.setText(f"Fichier {_count(min(fdone + 1, ftotal))} sur {_count(ftotal)}"
-                               if fdone < ftotal else f"{_count(ftotal)} fichiers")
+            self.files.setText(tr("Fichier {i} sur {total}", i=_count(min(fdone + 1, ftotal)), total=_count(ftotal))
+                               if fdone < ftotal else tr_n(ftotal, "{count} fichier", "{count} fichiers",
+                                                          count=_count(ftotal)))
         if self._paused:
             self._samples.clear()
             return
@@ -198,8 +202,8 @@ class FileOpDialog(QDialog):
             self.speed.setText(f"{human_size(int(rate))}/s")
             self.graph.add(rate)
         else:
-            self.speed.setText(f"{rate:,.0f} éléments/s".replace(",", " "))
-        self.left.setText(f"Reste environ {_duration(remaining / rate)}" if rate > 0 and remaining > 0 else "")
+            self.speed.setText(tr("{rate} éléments/s", rate=_count(round(rate))))
+        self.left.setText(tr("Reste environ {time}", time=_duration(remaining / rate)) if rate > 0 and remaining > 0 else "")
 
     def finish(self):
         """The operation ended: never show, close and go away."""
@@ -211,17 +215,17 @@ class FileOpDialog(QDialog):
     # ----- buttons
     def _toggle_pause(self):
         self._paused = not self._paused
-        self.b_pause.setText("Reprendre" if self._paused else "Pause")
+        self.b_pause.setText(tr("Reprendre") if self._paused else tr("Pause"))
         self.b_pause.setIcon(ui_icon("play" if self._paused else "pause"))
         if self._paused:
-            self.speed.setText("En pause")
+            self.speed.setText(tr("En pause"))
             self.left.setText("")
         self.pauseToggled.emit(self._paused)
 
     def _cancel(self):
         self.b_cancel.setEnabled(False)
         self.b_pause.setEnabled(False)
-        self.current.setText("Annulation…")
+        self.current.setText(tr("Annulation…"))
         self.cancelRequested.emit()
 
     def reject(self):

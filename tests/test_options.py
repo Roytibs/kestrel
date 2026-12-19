@@ -1,6 +1,7 @@
 """The Options window and the short main menu: each setting applies at once, through the same
 code as its action. Run: QT_QPA_PLATFORM=offscreen python3 tests/test_options.py"""
 import os, sys, tempfile, time
+os.environ.setdefault("KESTREL_LANG", "fr")   # the checks read French texts
 tmp = tempfile.mkdtemp()
 os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache", KESTREL_INDEX_ROOTS=tmp)
 os.makedirs(os.path.join(tmp, "A"))
@@ -68,6 +69,17 @@ w.show_options(); wait(100)
 check("une seule fenêtre Options", w._options is d)
 d.close(); wait(100)
 check("refermée", w._options is None)
+
+# --- langue de l'interface (page Général) : enregistrée pour le prochain démarrage
+from kestrel.i18n import tr as _tr
+w.show_options(); wait(200)
+d = w._options
+g = page("general")
+radio(g, "English").setChecked(True); wait(50)
+check("langue anglaise enregistrée", QSettings("Kestrel", "Kestrel").value("language") == "en")
+radio(g, _tr("Automatique (langue du système)")).setChecked(True); wait(50)
+check("langue automatique enregistrée", QSettings("Kestrel", "Kestrel").value("language") == "auto")
+d.close(); wait(100)
 
 print("\nTOUS LES TESTS OK" if not fails else f"\nÉCHEC ({len(fails)})")
 sys.stdout.flush(); os._exit(0 if not fails else 1)

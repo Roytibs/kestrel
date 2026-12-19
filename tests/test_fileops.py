@@ -2,6 +2,7 @@
 file, move within and across filesystems, trash, permanent delete, refused trash, and a UI that
 never freezes meanwhile. Run: QT_QPA_PLATFORM=offscreen python3 tests/test_fileops.py"""
 import os, sys, tempfile, time, shutil
+os.environ.setdefault("KESTREL_LANG", "fr")   # the checks read French texts
 tmp = tempfile.mkdtemp(dir=os.path.expanduser("~/.cache"))   # same disk as HOME (real rename), own trash inside
 other = tempfile.mkdtemp()   # usually another filesystem (tmpfs): move = copy + delete
 os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache",

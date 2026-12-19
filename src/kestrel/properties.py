@@ -25,28 +25,39 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
                                QVBoxLayout, QWidget)
 
 from .core import APP_NAME, HOME, clean_env
+from .i18n import LANG, tr, tr_n
 from .look import T, icon_for, smooth, ui_icon
 
-FR = QLocale(QLocale.French, QLocale.France)
+# long dates in the interface language
+FR = QLocale(QLocale.French, QLocale.France) if LANG == "fr" else QLocale(QLocale.English, QLocale.UnitedStates)
+
+
+def _grouped(n: int, sep: str = " ") -> str:
+    """An integer with thousands separators: sep in French, a comma in English."""
+    return f"{n:,}".replace(",", sep) if LANG == "fr" else f"{n:,}"
 
 
 def size_fr(n: int) -> str:
     """Format a size the way Dolphin does: "3,0 Gio (3 167 970 198 octets)"."""
-    v = float(n)
-    for unit in ("octets", "Kio", "Mio", "Gio", "Tio"):
-        if v < 1024 or unit == "Tio":
-            short = f"{int(v)} {unit}" if unit == "octets" else f"{v:.1f} {unit}".replace(".", ",")
-            break
+    if n < 1024:
+        return tr_n(n, "{n} octet", "{n} octets")
+    v = n / 1024
+    units = (tr("Kio"), tr("Mio"), tr("Gio"), tr("Tio"))
+    i = 0
+    while v >= 1024 and i < len(units) - 1:
         v /= 1024
-    full = f"{n:,}".replace(",", " ")
-    return short if unit == "octets" else f"{short} ({full} octets)"
+        i += 1
+    short = f"{v:.1f}"
+    if LANG == "fr":
+        short = short.replace(".", ",")
+    return tr("{size} {unit} ({bytes} octets)", size=short, unit=units[i], bytes=_grouped(n))
 
 
 def date_fr(ts: float | None) -> str:
-    """Format a timestamp as a long French date, or an em dash if missing."""
+    """Format a timestamp as a long date in the interface language, or an em dash if missing."""
     if not ts:
         return "—"
-    s = FR.toString(QDateTime.fromSecsSinceEpoch(int(ts)), "dddd d MMMM yyyy HH:mm:ss")
+    s = FR.toString(QDateTime.fromSecsSinceEpoch(int(ts)), tr("dddd d MMMM yyyy HH:mm:ss"))
     return s
 
 
@@ -387,16 +398,17 @@ class AppChooser(QDialog):
 
     def __init__(self, parent, mime_name: str, mime_comment: str, file_label: str, open_mode: bool):
         super().__init__(parent)
-        self.setWindowTitle("Ouvrir avec" if open_mode else "Choisir l'application par défaut")
+        self.setWindowTitle(tr("Ouvrir avec") if open_mode else tr("Choisir l'application par défaut"))
         self.resize(460, 560)
         self.mime = mime_name
         lay = QVBoxLayout(self)
-        lbl = QLabel(f"Choisissez l'application pour ouvrir <b>{file_label}</b><br>"
-                     f"<span style='color:{T['dim']}'>Type : {mime_comment} ({mime_name})</span>")
+        lbl = QLabel(tr("Choisissez l'application pour ouvrir <b>{file}</b>", file=file_label) + "<br>"
+                     f"<span style='color:{T['dim']}'>"
+                     + tr("Type : {comment} ({mime})", comment=mime_comment, mime=mime_name) + "</span>")
         lbl.setWordWrap(True)
         lay.addWidget(lbl)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Rechercher une application…")
+        self.search.setPlaceholderText(tr("Rechercher une application…"))
         self.search.setClearButtonEnabled(True)
         self.search.addAction(ui_icon("search", T["dim"]), QLineEdit.LeadingPosition)
         self.search.textChanged.connect(self._filter)
@@ -406,23 +418,23 @@ class AppChooser(QDialog):
         smooth(self.list)
         self.list.itemDoubleClicked.connect(lambda _: self.accept())
         lay.addWidget(self.list, 1)
-        self.remember = QCheckBox("Toujours utiliser cette application pour ce type de fichier")
+        self.remember = QCheckBox(tr("Toujours utiliser cette application pour ce type de fichier"))
         self.remember.setChecked(not open_mode)
         lay.addWidget(self.remember)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("Ouvrir" if open_mode else "Valider")
-        bb.button(QDialogButtonBox.Cancel).setText("Annuler")
+        bb.button(QDialogButtonBox.Ok).setText(tr("Ouvrir") if open_mode else tr("Valider"))
+        bb.button(QDialogButtonBox.Cancel).setText(tr("Annuler"))
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         rec, other = apps_for(mime_name)
         cur = default_app(mime_name)
-        self._add_header("Applications recommandées")
+        self._add_header(tr("Applications recommandées"))
         for a in rec:
             self._add_app(a, a is cur)
         if not rec:
-            self._add_header("  (aucune application déclarée pour ce type)")
-        self._add_header("Autres applications")
+            self._add_header("  " + tr("(aucune application déclarée pour ce type)"))
+        self._add_header(tr("Autres applications"))
         for a in other:
             self._add_app(a, False)
         for i in range(self.list.count()):
@@ -446,7 +458,7 @@ class AppChooser(QDialog):
 
     def _add_app(self, a, is_default):
         """Append an application entry to the list."""
-        it = QListWidgetItem(a.qicon(), a.name + ("   (par défaut)" if is_default else ""))
+        it = QListWidgetItem(a.qicon(), a.name + ("   " + tr("(par défaut)") if is_default else ""))
         it.setData(Qt.UserRole, a)
         it.setToolTip(a.exec)
         self.list.addItem(it)
@@ -476,8 +488,13 @@ class _Bridge(QObject):
     details = Signal(list)
 
 
-FILE_PERMS = [("Interdit", 0), ("Lecture seule", 4), ("Lecture et écriture", 6)]
-DIR_PERMS = [("Interdit", 0), ("Peut afficher le contenu", 5), ("Peut afficher et modifier le contenu", 7)]
+def _is_hex(text: str) -> bool:
+    """Tell whether a checksum field holds a computed value (not empty, "computing" or an error)."""
+    return bool(text) and all(c in "0123456789abcdef" for c in text)
+
+
+FILE_PERMS = [(tr("Interdit"), 0), (tr("Lecture seule"), 4), (tr("Lecture et écriture"), 6)]
+DIR_PERMS = [(tr("Interdit"), 0), (tr("Peut afficher le contenu"), 5), (tr("Peut afficher et modifier le contenu"), 7)]
 
 
 def _scrolled(w: QWidget) -> QScrollArea:
@@ -535,7 +552,8 @@ class PropertiesDialog(QDialog):
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.mime_db = QMimeDatabase()
         name = os.path.basename(self.path) or self.path
-        self.setWindowTitle(f"Propriétés de {name}" if self.single else f"Propriétés de {len(self.paths)} éléments")
+        self.setWindowTitle(tr("Propriétés de {name}", name=name) if self.single
+                            else tr("Propriétés de {n} éléments", n=len(self.paths)))
         self.resize(560, 600)
         try:
             self.st = os.lstat(self.path)
@@ -553,16 +571,16 @@ class PropertiesDialog(QDialog):
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(False)
         # the tabs scroll rather than squeeze their rows (the media rows arrive after ffprobe)
-        self.tabs.addTab(_scrolled(self._general()), "Général")
-        self.tabs.addTab(_scrolled(self._perms()), "Droits d'accès")
-        self.hash_tab = self.tabs.addTab(_scrolled(self._checksums()), "Sommes de contrôle")
+        self.tabs.addTab(_scrolled(self._general()), tr("Général"))
+        self.tabs.addTab(_scrolled(self._perms()), tr("Droits d'accès"))
+        self.hash_tab = self.tabs.addTab(_scrolled(self._checksums()), tr("Sommes de contrôle"))
         self.tabs.setTabEnabled(self.hash_tab, self.single and not self.is_dir and self.st is not None
                                 and stat.S_ISREG(self.st.st_mode))
-        self.tabs.addTab(_scrolled(self._details()), "Détails")
+        self.tabs.addTab(_scrolled(self._details()), tr("Détails"))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("Ok")
+        bb.button(QDialogButtonBox.Ok).setText(tr("Ok"))
         bb.button(QDialogButtonBox.Ok).setIcon(ui_icon("check"))
-        bb.button(QDialogButtonBox.Cancel).setText("Annuler")
+        bb.button(QDialogButtonBox.Cancel).setText(tr("Annuler"))
         bb.button(QDialogButtonBox.Cancel).setIcon(ui_icon("close"))
         bb.accepted.connect(self._apply)
         bb.rejected.connect(self.reject)
@@ -586,7 +604,7 @@ class PropertiesDialog(QDialog):
             v.setWordWrap(True)
             if selectable:
                 v.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        k = QLabel(key + " :")
+        k = QLabel(tr("{key} :", key=key))
         k.setObjectName("infoKey")
         form.addRow(k, v)
         return v
@@ -612,7 +630,7 @@ class PropertiesDialog(QDialog):
                        else ui_icon("copy").pixmap(48, 48))
         icon.setFixedSize(64, 64)
         icon.setAlignment(Qt.AlignCenter)
-        self.name_edit = QLineEdit(os.path.basename(self.path) if self.single else f"{len(self.paths)} éléments")
+        self.name_edit = QLineEdit(os.path.basename(self.path) if self.single else tr("{n} éléments", n=len(self.paths)))
         self.name_edit.setEnabled(self.single and self.path != "/")
         top.addWidget(icon)
         top.addWidget(self.name_edit, 1)
@@ -620,33 +638,34 @@ class PropertiesDialog(QDialog):
         self._sep(form)
         st = self.st
         if self.single:
-            comment = "Dossier" if self.is_dir else (self.mt.comment() or self.mt.name())
-            self._row(form, "Type", comment)
+            comment = tr("Dossier") if self.is_dir else (self.mt.comment() or self.mt.name())
+            self._row(form, tr("Type"), comment)
             if self.is_dir:
-                self.content_lbl = self._row(form, "Contenu", "Calcul en cours…")
+                self.content_lbl = self._row(form, tr("Contenu"), tr("Calcul en cours…"))
             else:
-                self._row(form, "Contenu", self.mt.name())
+                self._row(form, tr("Contenu"), self.mt.name())
             if st and stat.S_ISLNK(st.st_mode):
-                self._row(form, "Lien vers", os.readlink(self.path), path=True)
+                self._row(form, tr("Lien vers"), os.readlink(self.path), path=True)
             if not self.is_dir:
                 self._open_with_row(form)
         else:
             nd = sum(1 for p in self.paths if os.path.isdir(p))
-            self._row(form, "Type", f"{len(self.paths) - nd} fichier(s), {nd} dossier(s)")
-            self.content_lbl = self._row(form, "Contenu", "Calcul en cours…")
+            self._row(form, tr("Type"), tr_n(len(self.paths) - nd, "{n} fichier", "{n} fichiers") + ", "
+                      + tr_n(nd, "{n} dossier", "{n} dossiers"))
+            self.content_lbl = self._row(form, tr("Contenu"), tr("Calcul en cours…"))
         self._sep(form)
-        self._row(form, "Emplacement", os.path.dirname(self.path) or "/", path=True)
+        self._row(form, tr("Emplacement"), os.path.dirname(self.path) or "/", path=True)
         if self.single and not self.is_dir and st:
-            self._row(form, "Taille", size_fr(st.st_size))
-            self._row(form, "Taille sur disque", size_fr(st.st_blocks * 512))
+            self._row(form, tr("Taille"), size_fr(st.st_size))
+            self._row(form, tr("Taille sur disque"), size_fr(st.st_blocks * 512))
         else:
-            self.size_lbl = self._row(form, "Taille", "Calcul en cours…")
-            self.disk_lbl = self._row(form, "Taille sur disque", "Calcul en cours…")
+            self.size_lbl = self._row(form, tr("Taille"), tr("Calcul en cours…"))
+            self.disk_lbl = self._row(form, tr("Taille sur disque"), tr("Calcul en cours…"))
         if self.single and st:
             self._sep(form)
-            self._row(form, "Création", date_fr(birth_time(self.path)))
-            self._row(form, "Modification", date_fr(st.st_mtime))
-            self._row(form, "Accès", date_fr(st.st_atime))
+            self._row(form, tr("Création"), date_fr(birth_time(self.path)))
+            self._row(form, tr("Modification"), date_fr(st.st_mtime))
+            self._row(form, tr("Accès"), date_fr(st.st_atime))
         if self.single:
             from PySide6.QtCore import QStorageInfo
             si = QStorageInfo(self.path)
@@ -664,11 +683,11 @@ class PropertiesDialog(QDialog):
                 bl.setSpacing(4)
                 bl.addWidget(QLabel(f"{si.displayName() or si.rootPath()} ({bytes(si.fileSystemType()).decode()})"))
                 bl.addWidget(bar)
-                free = QLabel(f"{size_fr(si.bytesAvailable()).split(' (')[0]} libres sur "
-                              f"{size_fr(si.bytesTotal()).split(' (')[0]}")
+                free = QLabel(tr("{free} libres sur {total}", free=size_fr(si.bytesAvailable()).split(" (")[0],
+                                 total=size_fr(si.bytesTotal()).split(" (")[0]))
                 free.setObjectName("infoKey")
                 bl.addWidget(free)
-                self._row(form, "Périphérique", box)
+                self._row(form, tr("Périphérique"), box)
         return w
 
     def _open_with_row(self, form):
@@ -678,12 +697,12 @@ class PropertiesDialog(QDialog):
         hl.setContentsMargins(0, 0, 0, 0)
         self.app_icon_lbl = QLabel()
         self.app_name_lbl = QLabel()
-        btn = QPushButton(ui_icon("rename"), "Modifier…")
+        btn = QPushButton(ui_icon("rename"), tr("Modifier…"))
         btn.clicked.connect(self._change_app)
         hl.addWidget(self.app_icon_lbl)
         hl.addWidget(self.app_name_lbl, 1)
         hl.addWidget(btn)
-        self._row(form, "Ouvrir avec", box)
+        self._row(form, tr("Ouvrir avec"), box)
         self._refresh_app()
 
     def _refresh_app(self):
@@ -694,7 +713,7 @@ class PropertiesDialog(QDialog):
             self.app_name_lbl.setText(a.name)
         else:
             self.app_icon_lbl.clear()
-            self.app_name_lbl.setText("Aucune application par défaut")
+            self.app_name_lbl.setText(tr("Aucune application par défaut"))
 
     def _change_app(self):
         """Let the user pick a new default application for this file type."""
@@ -703,7 +722,7 @@ class PropertiesDialog(QDialog):
             if set_default_app(dlg.chosen(), self.mt.name()):
                 self._refresh_app()
             else:
-                QMessageBox.warning(self, APP_NAME, "Impossible d'écrire ~/.config/mimeapps.list.")
+                QMessageBox.warning(self, APP_NAME, tr("Impossible d'écrire ~/.config/mimeapps.list."))
 
     def _size_worker(self):
         """Compute total size, disk usage and item counts recursively (worker thread)."""
@@ -752,10 +771,12 @@ class PropertiesDialog(QDialog):
     @Slot(int, int, int, bool)
     def _size_progress(self, total, files, dirs, done):
         """Display size computation progress in the General tab."""
-        suffix = "" if done else "  (calcul en cours…)"
+        suffix = "" if done else "  " + tr("(calcul en cours…)")
         def n(x):
-            return f"{x:,}".replace(",", "\u202f")
-        self.content_lbl.setText(f"{n(files)} fichier(s), {n(dirs)} sous-dossier(s)" + suffix)
+            return _grouped(x, "\u202f")
+        self.content_lbl.setText(tr_n(files, "{count} fichier", "{count} fichiers", count=n(files)) + ", "
+                                 + tr_n(dirs, "{count} sous-dossier", "{count} sous-dossiers", count=n(dirs))
+                                 + suffix)
         self.size_lbl.setText(size_fr(total))
         self.disk_lbl.setText(size_fr(getattr(self, "_disk", 0)))
 
@@ -784,9 +805,9 @@ class PropertiesDialog(QDialog):
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(10)
-        lay.addWidget(QLabel("<b>Droits d'accès</b>"))
+        lay.addWidget(QLabel("<b>" + tr("Droits d'accès") + "</b>"))
         self.perm_boxes = []
-        for r, (label, shift) in enumerate((("Propriétaire", 6), ("Groupe", 3), ("Autres", 0))):
+        for r, (label, shift) in enumerate(((tr("Propriétaire"), 6), (tr("Groupe"), 3), (tr("Autres"), 0))):
             cb = QComboBox()
             for text, val in self.perm_opts:
                 cb.addItem(text, val)
@@ -798,35 +819,35 @@ class PropertiesDialog(QDialog):
                 v = next(iter(vals))
                 idx = next((i for i, (_, ov) in enumerate(self.perm_opts) if ov == v), -1)
                 if idx < 0:
-                    cb.addItem(f"Particulier ({self._rwx(next(iter(raw)))})", -1)
+                    cb.addItem(tr("Particulier ({rwx})", rwx=self._rwx(next(iter(raw)))), -1)
                     idx = cb.count() - 1
             elif vals:
-                cb.addItem("Mixte (inchangé)", -1)
+                cb.addItem(tr("Mixte (inchangé)"), -1)
                 idx = cb.count() - 1
             cb.setCurrentIndex(max(0, idx))
-            k = QLabel(label + " :")
+            k = QLabel(tr("{key} :", key=label))
             k.setObjectName("infoKey")
             grid.addWidget(k, r, 0, Qt.AlignRight)
             grid.addWidget(cb, r, 1)
             self.perm_boxes.append((cb, shift))
         lay.addLayout(grid)
-        self.exec_cb = QCheckBox("Est exécutable" if self.single or not self.any_dir else "Fichiers exécutables")
+        self.exec_cb = QCheckBox(tr("Est exécutable") if self.single or not self.any_dir else tr("Fichiers exécutables"))
         execs = {bool(st.st_mode & 0o100) for _, st, d in self.perm_targets if not d}
         if len(execs) > 1:
             self.exec_cb.setTristate(True)
             self.exec_cb.setCheckState(Qt.PartiallyChecked)
-            self.exec_cb.setToolTip("État intermédiaire : chaque fichier garde le sien")
+            self.exec_cb.setToolTip(tr("État intermédiaire : chaque fichier garde le sien"))
         else:
             self.exec_cb.setChecked(execs == {True})
         self.exec_cb.setVisible(self.any_file)
         self._exec_initial = self.exec_cb.checkState()
         lay.addWidget(self.exec_cb)
-        self.recursive_cb = QCheckBox("Appliquer aussi au contenu du dossier" if self.single
-                                      else "Appliquer aussi au contenu des dossiers")
+        self.recursive_cb = QCheckBox(tr("Appliquer aussi au contenu du dossier") if self.single
+                                      else tr("Appliquer aussi au contenu des dossiers"))
         self.recursive_cb.setVisible(self.any_dir)
         lay.addWidget(self.recursive_cb)
         lay.addSpacing(14)
-        lay.addWidget(QLabel("<b>Propriété</b>"))
+        lay.addWidget(QLabel("<b>" + tr("Propriété") + "</b>"))
         og = QGridLayout()
         og.setHorizontalSpacing(14)
         og.setVerticalSpacing(10)
@@ -838,11 +859,11 @@ class PropertiesDialog(QDialog):
                 return str(ident)
         owners = {name_of(lambda u: pwd.getpwuid(u).pw_name, st.st_uid) for _, st, _ in self.perm_targets}
         groups = {name_of(lambda g: grp.getgrgid(g).gr_name, st.st_gid) for _, st, _ in self.perm_targets}
-        k1 = QLabel("Utilisateur :")
+        k1 = QLabel(tr("Utilisateur :"))
         k1.setObjectName("infoKey")
         og.addWidget(k1, 0, 0, Qt.AlignRight)
         og.addWidget(QLabel(", ".join(sorted(owners)) or "?"), 0, 1)
-        k2 = QLabel("Groupe :")
+        k2 = QLabel(tr("Groupe :"))
         k2.setObjectName("infoKey")
         self.group_cb = QComboBox()
         names = []
@@ -876,16 +897,16 @@ class PropertiesDialog(QDialog):
         self.exec_cb.setEnabled(mine)
         self.exec_cb.stateChanged.connect(self._update_mode_lbl)
         if not mine:
-            note = QLabel("Vous n'êtes pas le propriétaire : les droits ne peuvent pas être modifiés."
-                          if self.single else "Certains éléments ne vous appartiennent pas : "
-                          "les droits ne peuvent pas être modifiés.")
+            note = QLabel(tr("Vous n'êtes pas le propriétaire : les droits ne peuvent pas être modifiés.")
+                          if self.single else tr("Certains éléments ne vous appartiennent pas : "
+                                                 "les droits ne peuvent pas être modifiés."))
             note.setObjectName("infoKey")
             note.setWordWrap(True)
             lay.insertWidget(lay.count() - 1, note)
         self._update_mode_lbl()
         return w
 
-    MIXED_GROUP = "(groupes variés : inchangé)"
+    MIXED_GROUP = tr("(groupes variés : inchangé)")
 
     @staticmethod
     def _as_choice(bits: int, is_dir: bool) -> int:
@@ -941,10 +962,11 @@ class PropertiesDialog(QDialog):
             return
         m = self._new_mode()
         if m is None:
-            self.mode_lbl.setText("Mode : variable selon les éléments")
+            self.mode_lbl.setText(tr("Mode : variable selon les éléments"))
         else:
             _, st, _ = self.perm_targets[0]
-            self.mode_lbl.setText(f"Mode : {stat.filemode((st.st_mode & ~0o7777) | m)}   ({m:04o})")
+            self.mode_lbl.setText(tr("Mode : {mode}   ({octal})", mode=stat.filemode((st.st_mode & ~0o7777) | m),
+                                       octal=f"{m:04o}"))
 
     # ----- Sommes de contrôle
     def _checksums(self):
@@ -952,22 +974,22 @@ class PropertiesDialog(QDialog):
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(18, 18, 18, 18)
-        lay.addWidget(QLabel("<b>Comparer</b>"))
+        lay.addWidget(QLabel("<b>" + tr("Comparer") + "</b>"))
         self.compare = QLineEdit()
-        self.compare.setPlaceholderText("Collez ici la somme de contrôle attendue (MD5, SHA-1, SHA-256 ou SHA-512)")
+        self.compare.setPlaceholderText(tr("Collez ici la somme de contrôle attendue (MD5, SHA-1, SHA-256 ou SHA-512)"))
         self.compare.textChanged.connect(self._compare_changed)
         lay.addWidget(self.compare)
         self.compare_lbl = QLabel()
         lay.addWidget(self.compare_lbl)
         lay.addSpacing(10)
-        lay.addWidget(QLabel("<b>Calculer</b>"))
+        lay.addWidget(QLabel("<b>" + tr("Calculer") + "</b>"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
         self.hash_rows = {}
         for r, (algo, label) in enumerate((("md5", "MD5"), ("sha1", "SHA-1"), ("sha256", "SHA-256"),
                                            ("sha512", "SHA-512"))):
-            k = QLabel(label + " :")
+            k = QLabel(tr("{key} :", key=label))
             k.setObjectName("infoKey")
             field = QLineEdit()
             field.setReadOnly(True)
@@ -977,10 +999,10 @@ class PropertiesDialog(QDialog):
             bar.setTextVisible(False)
             bar.setFixedHeight(8)
             bar.hide()
-            calc = QPushButton("Calculer")
+            calc = QPushButton(tr("Calculer"))
             calc.clicked.connect(lambda _=False, a=algo: self._start_hash(a))
             copy = QPushButton(ui_icon("copy"), "")
-            copy.setToolTip("Copier")
+            copy.setToolTip(tr("Copier"))
             copy.setEnabled(False)
             copy.clicked.connect(lambda _=False, f=field: QApplication.clipboard().setText(f.text()))
             cell = QVBoxLayout()
@@ -1012,7 +1034,7 @@ class PropertiesDialog(QDialog):
         calc.setEnabled(False)
         bar.setValue(0)
         bar.show()
-        field.setText("Calcul en cours…")
+        field.setText(tr("Calcul en cours…"))
         threading.Thread(target=self._hash_worker, args=(algo,), daemon=True).start()
 
     def _hash_worker(self, algo):
@@ -1037,7 +1059,7 @@ class PropertiesDialog(QDialog):
                 self.bridge.hashDone.emit(algo, h.hexdigest())
         except OSError as e:
             if self._alive:
-                self.bridge.hashDone.emit(algo, f"Erreur : {e}")
+                self.bridge.hashDone.emit(algo, tr("Erreur : {error}", error=e))
 
     @Slot(str, int)
     def _hash_progress(self, algo, pct):
@@ -1052,7 +1074,7 @@ class PropertiesDialog(QDialog):
         field.setText(value)
         field.setCursorPosition(0)
         calc.setEnabled(True)
-        copy.setEnabled(not value.startswith("Erreur"))
+        copy.setEnabled(_is_hex(value))
         self._compare_changed(self.compare.text())
 
     def _compare_changed(self, text):
@@ -1063,18 +1085,20 @@ class PropertiesDialog(QDialog):
             return
         algo = {32: "md5", 40: "sha1", 64: "sha256", 128: "sha512"}.get(len(t))
         if not algo:
-            self.compare_lbl.setText(f"<span style='color:{T['danger']}'>Longueur non reconnue</span>")
+            self.compare_lbl.setText(f"<span style='color:{T['danger']}'>" + tr("Longueur non reconnue") + "</span>")
             return
         field = self.hash_rows[algo][0]
-        if not field.text() or field.text().startswith(("Calcul", "Erreur")):
-            self.compare_lbl.setText(f"Somme {algo.upper()} reconnue — calcul…")
+        if not _is_hex(field.text()):   # empty, being computed or an error
+            self.compare_lbl.setText(tr("Somme {algo} reconnue — calcul…", algo=algo.upper()))
             if self.hash_rows[algo][2].isEnabled():
                 self._start_hash(algo)
             return
         ok = field.text().lower() == t
         self.compare_lbl.setText(
-            f"<span style='color:#3fbf7f'>✓ Les sommes de contrôle correspondent ({algo.upper()})</span>" if ok
-            else f"<span style='color:{T['danger']}'>✗ Les sommes de contrôle ne correspondent pas ({algo.upper()})</span>")
+            "<span style='color:#3fbf7f'>✓ " + tr("Les sommes de contrôle correspondent ({algo})", algo=algo.upper())
+            + "</span>" if ok
+            else f"<span style='color:{T['danger']}'>✗ "
+            + tr("Les sommes de contrôle ne correspondent pas ({algo})", algo=algo.upper()) + "</span>")
 
     # ----- Détails
     def _details(self):
@@ -1087,26 +1111,28 @@ class PropertiesDialog(QDialog):
         self.details_form.setContentsMargins(18, 18, 18, 18)
         st = self.st
         rows = []
+        full_path = tr("Chemin complet")
         if self.single and st:
-            rows += [("Type MIME", self.mt.name()),
-                     ("Extensions connues", ", ".join(self.mt.suffixes()) or "—"),
-                     ("Inode", str(st.st_ino)), ("Liens physiques", str(st.st_nlink)),
-                     ("Périphérique", f"{os.major(st.st_dev)}:{os.minor(st.st_dev)}"),
-                     ("Chemin complet", self.path)]
+            rows += [(tr("Type MIME"), self.mt.name()),
+                     (tr("Extensions connues"), ", ".join(self.mt.suffixes()) or "—"),
+                     (tr("Inode"), str(st.st_ino)), (tr("Liens physiques"), str(st.st_nlink)),
+                     (tr("Périphérique"), f"{os.major(st.st_dev)}:{os.minor(st.st_dev)}"),
+                     (full_path, self.path)]
             fmt = bytes(QImageReader.imageFormat(self.path)).decode() if not self.is_dir else ""
             if fmt:
                 r = QImageReader(self.path)
                 sz = r.size()
-                rows += [("Format d'image", fmt.upper())]
+                rows += [(tr("Format d'image"), fmt.upper())]
                 if sz.isValid():
                     mp = sz.width() * sz.height() / 1e6
-                    rows += [("Dimensions", f"{sz.width()} × {sz.height()} px ({mp:.1f} Mpx)")]
+                    rows += [(tr("Dimensions"), tr("{width} × {height} px ({mp} Mpx)", width=sz.width(), height=sz.height(),
+                                                    mp=f"{mp:.1f}"))]
         for k, v in rows:
-            self._row(self.details_form, k, v, path=k == "Chemin complet")
+            self._row(self.details_form, k, v, path=k == full_path)
         mime = self.mt.name()
         if self.single and not self.is_dir and (mime.startswith(("video/", "audio/")) or mime in (
                 "application/x-matroska", "application/ogg")) and shutil.which("ffprobe"):
-            self.media_lbl = self._row(self.details_form, "Média", "Analyse en cours…")
+            self.media_lbl = self._row(self.details_form, tr("Média"), tr("Analyse en cours…"))
             threading.Thread(target=self._ffprobe, daemon=True).start()
         return w
 
@@ -1124,14 +1150,14 @@ class PropertiesDialog(QDialog):
         rows = []
         fmt = data.get("format", {})
         if fmt.get("format_long_name"):
-            rows.append(("Conteneur", fmt["format_long_name"]))
+            rows.append((tr("Conteneur"), fmt["format_long_name"]))
         if fmt.get("tags", {}).get("title"):
-            rows.append(("Titre", fmt["tags"]["title"]))
+            rows.append((tr("Titre"), fmt["tags"]["title"]))
         if fmt.get("duration"):
             d = int(float(fmt["duration"]))
-            rows.append(("Durée", f"{d // 3600}:{d % 3600 // 60:02d}:{d % 60:02d}"))
+            rows.append((tr("Durée"), f"{d // 3600}:{d % 3600 // 60:02d}:{d % 60:02d}"))
         if fmt.get("bit_rate"):
-            rows.append(("Débit", f"{int(fmt['bit_rate']) / 1000:,.0f} kbit/s".replace(",", " ")))
+            rows.append((tr("Débit"), tr("{rate} kbit/s", rate=_grouped(round(int(fmt["bit_rate"]) / 1000)))))
         audio = subs = 0
         for s in data.get("streams", []):
             t = s.get("codec_type")
@@ -1143,22 +1169,23 @@ class PropertiesDialog(QDialog):
                     f = float(fps[0]) / float(fps[1])
                 except (ValueError, ZeroDivisionError):
                     f = 0
-                rows.append(("Vidéo", f"{s.get('codec_name', '?').upper()} — {s['width']} × {s['height']}"
-                             + (f" — {f:.3g} i/s" if f else "")))
+                rows.append((tr("Vidéo"), f"{s.get('codec_name', '?').upper()} — {s['width']} × {s['height']}"
+                             + (" — " + tr("{fps} i/s", fps=f"{f:.3g}") if f else "")))
             elif t == "audio":
                 audio += 1
-                rows.append((f"Audio {audio}", f"{s.get('codec_name', '?').upper()} — "
-                             f"{s.get('channels', '?')} canaux — {int(s.get('sample_rate', 0)) // 1000} kHz{lang}"))
+                rows.append((tr("Audio {n}", n=audio), f"{s.get('codec_name', '?').upper()} — "
+                             + tr("{channels} canaux", channels=s.get("channels", "?"))
+                             + f" — {int(s.get('sample_rate', 0)) // 1000} kHz{lang}"))
             elif t == "subtitle":
                 subs += 1
-                rows.append((f"Sous-titres {subs}", f"{s.get('codec_name', '?')}{lang}"))
+                rows.append((tr("Sous-titres {n}", n=subs), f"{s.get('codec_name', '?')}{lang}"))
         self.bridge.details.emit(rows)
 
     @Slot(list)
     def _details_ready(self, rows):
         """Replace the "analysing" placeholder with the media information rows."""
         if not rows:
-            self.media_lbl.setText("Aucune information disponible")
+            self.media_lbl.setText(tr("Aucune information disponible"))
             return
         self.details_form.removeRow(self.details_form.rowCount() - 1)
         for k, v in rows:
@@ -1175,7 +1202,7 @@ class PropertiesDialog(QDialog):
                 try:
                     os.chmod(p, new)
                 except OSError as e:
-                    errors.append(f"{os.path.basename(p)} : {e}")
+                    errors.append(tr("{name} : {error}", name=os.path.basename(p), error=e))
             if is_dir and self.recursive_cb.isChecked():
                 for root, ds, fs in os.walk(p):
                     for d in ds:
@@ -1185,7 +1212,7 @@ class PropertiesDialog(QDialog):
                             if not stat.S_ISLNK(dst.st_mode):
                                 os.chmod(dp, self._mode_for(dst, True))
                         except OSError as e:
-                            errors.append(f"{d} : {e}")
+                            errors.append(tr("{name} : {error}", name=d, error=e))
                     for f in fs:
                         fp = os.path.join(root, f)
                         try:
@@ -1193,7 +1220,7 @@ class PropertiesDialog(QDialog):
                             if not stat.S_ISLNK(fst.st_mode):
                                 os.chmod(fp, self._mode_for(fst, False, inside=True))
                         except OSError as e:
-                            errors.append(f"{f} : {e}")
+                            errors.append(tr("{name} : {error}", name=f, error=e))
         # groupe
         if self.group_cb.isEnabled() and self.group_cb.currentText() != self.MIXED_GROUP:
             try:
@@ -1202,17 +1229,17 @@ class PropertiesDialog(QDialog):
                     if gid != st.st_gid:
                         os.chown(p, -1, gid, follow_symlinks=False)
             except (KeyError, OSError) as e:
-                errors.append(f"Groupe : {e}")
+                errors.append(tr("Groupe : {error}", error=e))
         # renommage
         if self.single and self.name_edit.isEnabled():
             new_name = self.name_edit.text().strip()
             if new_name and new_name != os.path.basename(self.path):
                 if "/" in new_name:
-                    errors.append("Le nom ne peut pas contenir « / ».")
+                    errors.append(tr("Le nom ne peut pas contenir « / »."))
                 else:
                     target = os.path.join(os.path.dirname(self.path), new_name)
                     if os.path.lexists(target):
-                        errors.append(f"« {new_name} » existe déjà.")
+                        errors.append(tr("« {name} » existe déjà.", name=new_name))
                     else:
                         try:
                             os.rename(self.path, target)
@@ -1220,8 +1247,8 @@ class PropertiesDialog(QDialog):
                             from PySide6.QtCore import QTimer
                             QTimer.singleShot(300, lambda: v.select_names([new_name]))
                         except OSError as e:
-                            errors.append(f"Renommage : {e}")
+                            errors.append(tr("Renommage : {error}", error=e))
         if errors:
-            QMessageBox.warning(self, APP_NAME, "Certaines modifications n'ont pas pu être appliquées :\n\n"
+            QMessageBox.warning(self, APP_NAME, tr("Certaines modifications n'ont pas pu être appliquées :") + "\n\n"
                                 + "\n".join(errors[:15]))
         self.accept()

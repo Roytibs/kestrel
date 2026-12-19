@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLa
                                QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import look
+from .i18n import LANGUAGES, tr
 from .widgets import shortcut_text
 from .look import ui_icon
 
@@ -107,7 +108,7 @@ class OptionsDialog(QDialog):
     def __init__(self, win: "MainWindow"):
         super().__init__(win)
         self.win = win
-        self.setWindowTitle("Options")
+        self.setWindowTitle(tr("Options"))
         self.setObjectName("options")
         self.resize(720, 500)
         s = win.settings
@@ -119,69 +120,76 @@ class OptionsDialog(QDialog):
         self.pages = QStackedWidget()
 
         # --- Général
-        p = _Page("Général")
-        p.switch("Afficher les fichiers cachés", s.value("showHidden", False, bool), self._hidden,
-                 "Les fichiers et dossiers dont le nom commence par un point.")
-        p.switch("Mélanger dossiers et fichiers", win.view().proxy.mixed, self._mixed,
-                 "Sinon, les dossiers sont listés avant les fichiers.")
-        p.switch("Afficher les aperçus des fichiers", look.PREVIEWS["on"], self._previews,
-                 "Miniatures des images, vidéos et documents à la place des icônes.")
+        p = _Page(tr("Général"))
+        p.switch(tr("Afficher les fichiers cachés"), s.value("showHidden", False, bool), self._hidden,
+                 tr("Les fichiers et dossiers dont le nom commence par un point."))
+        p.switch(tr("Mélanger dossiers et fichiers"), win.view().proxy.mixed, self._mixed,
+                 tr("Sinon, les dossiers sont listés avant les fichiers."))
+        p.switch(tr("Afficher les aperçus des fichiers"), look.PREVIEWS["on"], self._previews,
+                 tr("Miniatures des images, vidéos et documents à la place des icônes."))
+        p.heading(tr("Langue"))
+        lang = str(s.value("language", "auto") or "auto")
+        p.choice([(key, name or tr("Automatique (langue du système)")) for key, name in LANGUAGES],
+                 lang if lang in dict(LANGUAGES) else "auto", lambda v: s.setValue("language", v))
+        p.note(tr("Appliquée au prochain démarrage."))
         p.end()
-        self._add(p, "Général", "folder")
+        self._add(p, "general", tr("Général"), "folder")
 
         # --- Apparence
-        p = _Page("Apparence")
-        p.heading("Thème")
-        p.choice([("dark", "Sombre"), ("light", "Clair")], "dark" if s.value("dark", True, bool) else "light",
+        p = _Page(tr("Apparence"))
+        p.heading(tr("Thème"))
+        p.choice([("dark", tr("Sombre")), ("light", tr("Clair"))], "dark" if s.value("dark", True, bool) else "light",
                  lambda v: win.set_theme(v == "dark"))
-        p.heading("Inspecteur")
-        p.choice([("right", "À droite"), ("bottom", "En bas")], win.inspector_pos, self._inspector_pos)
-        p.heading("Fenêtre")
-        p.switch("Utiliser la barre de titre du système", s.value("nativeFrame", False, bool),
+        p.heading(tr("Inspecteur"))
+        p.choice([("right", tr("À droite")), ("bottom", tr("En bas"))], win.inspector_pos, self._inspector_pos)
+        p.heading(tr("Fenêtre"))
+        p.switch(tr("Utiliser la barre de titre du système"), s.value("nativeFrame", False, bool),
                  lambda on: self._restart_setting("nativeFrame", "nativeframe", on),
-                 "Au lieu des onglets dans la barre de titre. Appliqué au prochain démarrage.")
-        p.switch("Rendu par la carte graphique (expérimental)", s.value("gpuRender", False, bool),
+                 tr("Au lieu des onglets dans la barre de titre. Appliqué au prochain démarrage."))
+        p.switch(tr("Rendu par la carte graphique (expérimental)"), s.value("gpuRender", False, bool),
                  lambda on: self._restart_setting("gpuRender", "gpurender", on),
-                 "Appliqué au prochain démarrage. En cas de problème, lancez Kestrel avec QT_WIDGETS_RHI=0.")
+                 tr("Appliqué au prochain démarrage. En cas de problème, lancez Kestrel avec QT_WIDGETS_RHI=0."))
         p.end()
-        self._add(p, "Apparence", "theme")
+        self._add(p, "appearance", tr("Apparence"), "theme")
 
         # --- Défilement
-        p = _Page("Défilement")
-        p.switch("Défilement animé", look.SCROLL["smooth"], self._smooth)
-        p.heading("Vitesse")
-        p.choice([("slow", "Lente"), ("normal", "Normale"), ("fast", "Rapide")],
+        p = _Page(tr("Défilement"))
+        p.switch(tr("Défilement animé"), look.SCROLL["smooth"], self._smooth)
+        p.heading(tr("Vitesse"))
+        p.choice([("slow", tr("Lente")), ("normal", tr("Normale")), ("fast", tr("Rapide"))],
                  s.value("scrollSpeed", "normal"), lambda v: self._scroll("scrollSpeed", v))
-        p.heading("Durée de l'animation")
-        p.choice([("short", "Courte"), ("normal", "Normale"), ("long", "Longue (moins de flou)")],
+        p.heading(tr("Durée de l'animation"))
+        p.choice([("short", tr("Courte")), ("normal", tr("Normale")), ("long", tr("Longue (moins de flou)"))],
                  s.value("scrollAnim", "normal"), lambda v: self._scroll("scrollAnim", v))
         p.end()
-        self._add(p, "Défilement", "scroll")
+        self._add(p, "scrolling", tr("Défilement"), "scroll")
 
         # --- Raccourcis
-        p = _Page("Raccourcis clavier")
-        p.note("Chaque commande peut recevoir le raccourci de votre choix ; les conflits sont signalés.")
-        p.button("Modifier les raccourcis…", "keyboard", win.edit_shortcuts)
-        p.note("Toutes les commandes et leurs raccourcis sont aussi dans la palette"
-               + (f" ({k})." if (k := shortcut_text(win.acts.get("palette"))) else "."))
+        p = _Page(tr("Raccourcis clavier"))
+        p.note(tr("Chaque commande peut recevoir le raccourci de votre choix ; les conflits sont signalés."))
+        p.button(tr("Modifier les raccourcis…"), "keyboard", win.edit_shortcuts)
+        k = shortcut_text(win.acts.get("palette"))
+        p.note(tr("Toutes les commandes et leurs raccourcis sont aussi dans la palette ({key}).", key=k) if k
+               else tr("Toutes les commandes et leurs raccourcis sont aussi dans la palette."))
         p.end()
-        self._add(p, "Raccourcis", "keyboard")
+        self._add(p, "shortcuts", tr("Raccourcis"), "keyboard")
 
         # --- Système
-        p = _Page("Système")
-        p.heading("Index « Aller à »")
-        p.note("Kestrel indexe votre dossier personnel et les disques montés pour « Aller à »"
-               + (f" ({k})." if (k := shortcut_text(win.acts.get("goto"))) else "."))
-        p.button("Reconstruire l'index", "refresh", win.reindex)
-        p.heading("Intégration au bureau")
-        p.button("Installer / intégrer au système…", "download", lambda: win.offer_install(force=True))
-        p.button("Désinstaller Kestrel", "trash", win.do_uninstall)
+        p = _Page(tr("Système"))
+        p.heading(tr("Index « Aller à »"))
+        k = shortcut_text(win.acts.get("goto"))
+        p.note(tr("Kestrel indexe votre dossier personnel et les disques montés pour « Aller à » ({key}).", key=k) if k
+               else tr("Kestrel indexe votre dossier personnel et les disques montés pour « Aller à »."))
+        p.button(tr("Reconstruire l'index"), "refresh", win.reindex)
+        p.heading(tr("Intégration au bureau"))
+        p.button(tr("Installer / intégrer au système…"), "download", lambda: win.offer_install(force=True))
+        p.button(tr("Désinstaller Kestrel"), "trash", win.do_uninstall)
         p.end()
-        self._add(p, "Système", "app")
+        self._add(p, "system", tr("Système"), "app")
 
         self.cats.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.cats.setCurrentRow(0)
-        close = QPushButton("Fermer")
+        close = QPushButton(tr("Fermer"))
         close.setDefault(True)
         close.clicked.connect(self.accept)
         right = QVBoxLayout()
@@ -197,16 +205,19 @@ class OptionsDialog(QDialog):
         lay.addWidget(self.cats)
         lay.addLayout(right, 1)
 
-    def _add(self, page: _Page, name: str, icon: str):
+    def _add(self, page: _Page, key: str, name: str, icon: str):
         self.pages.addWidget(page)
         it = QListWidgetItem(ui_icon(icon), name)
+        it.setData(Qt.UserRole, key)
         it.setSizeHint(QSize(0, 36))
         self.cats.addItem(it)
 
     def open_page(self, name: str):
-        """Show the category called name."""
+        """Show a category, by its key (general, appearance, scrolling, shortcuts, system) or the
+        name it is shown with."""
         for i in range(self.cats.count()):
-            if self.cats.item(i).text() == name:
+            it = self.cats.item(i)
+            if name in (it.data(Qt.UserRole), it.text()):
                 self.cats.setCurrentRow(i)
 
     # ----- settings, through the window's own code

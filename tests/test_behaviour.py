@@ -3,6 +3,7 @@ restoring the back/forward history (and the closed-tab list's limit), batch rena
 folder skipping hidden files, and the "Go to" index exclusion rules.
 Run: QT_QPA_PLATFORM=offscreen python3 tests/test_behaviour.py"""
 import os, sys, tempfile, time
+os.environ.setdefault("KESTREL_LANG", "fr")   # the checks read French texts
 tmp = tempfile.mkdtemp()
 os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache", KESTREL_INDEX_ROOTS=tmp)
 for d in ("A/sous", "B", "C", "dev/projet", "run/x", ".local/share/Trash/files/jeté"):

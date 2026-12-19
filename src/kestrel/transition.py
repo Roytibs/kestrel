@@ -7,6 +7,7 @@ from PySide6.QtGui import QColor, QPainter, QPixmap, QRegion, QBitmap
 from PySide6.QtWidgets import QAbstractItemView, QTreeView, QWidget
 
 from . import look
+from .i18n import tr
 
 
 # --------------------------------------------------------------------------
@@ -185,9 +186,11 @@ class ViewTransition(QWidget):
         costs = [c / 1e6 for _, c in fr[1:]]
         fps = 1000 * len(gaps) / sum(gaps) if sum(gaps) else 0
         look.SCROLL_DEBUG["hook"](
-            f"Animation : {fps:.0f} i/s · cadence ÷{round(self._period / self._refresh)} · écran "
-            f"{1e9 / self._refresh:.0f} Hz · intervalle {min(gaps):.1f}–{max(gaps):.1f} ms · image "
-            f"{sorted(costs)[len(costs) // 2]:.1f} ms (max {max(costs):.1f}) · {len(self._items)} éléments")
+            tr("Animation : {fps} i/s · cadence ÷{div} · écran {hz} Hz · intervalle {gmin}–{gmax} ms · "
+               "image {frame} ms (max {fmax}) · {items} éléments",
+               fps=f"{fps:.0f}", div=round(self._period / self._refresh), hz=f"{1e9 / self._refresh:.0f}",
+               gmin=f"{min(gaps):.1f}", gmax=f"{max(gaps):.1f}", frame=f"{sorted(costs)[len(costs) // 2]:.1f}",
+               fmax=f"{max(costs):.1f}", items=len(self._items)))
 
     def seek(self, progress: float):
         """Show the frame at progress (0-1) and stop the clock there (tests, screenshots)."""

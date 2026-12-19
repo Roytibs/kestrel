@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QStyleOptionViewItem, QFrame, QHBox
                                QTreeView, QTreeWidgetItem, QVBoxLayout)
 
 from .core import natural_key
+from .i18n import tr
 from .look import T, draw_name, ui_icon
 
 if TYPE_CHECKING:
@@ -245,9 +246,9 @@ class _SearchBridge(QObject):
 
 class ViewLevelPopup(QFrame):
     """View selector: mode buttons + slider (like File Pilot's % pill)."""
-    LEVELS = (("Icônes XL", "grid", 100, 83, 101), ("Grandes icônes", "grid", 65, 48, 83),
-              ("Icônes moyennes", "grid", 30, 30, 48), ("Liste", "list", 20, 20, 30),
-              ("Arbre", "subfolders", 10, 10, 20), ("Détails", "columns", 0, 0, 10))
+    LEVELS = ((tr("Icônes XL"), "grid", 100, 83, 101), (tr("Grandes icônes"), "grid", 65, 48, 83),
+              (tr("Icônes moyennes"), "grid", 30, 30, 48), (tr("Liste"), "list", 20, 20, 30),
+              (tr("Arbre"), "subfolders", 10, 10, 20), (tr("Détails"), "columns", 0, 0, 10))
 
     def __init__(self, view: "FolderView"):
         """Build one button per view level and the vertical zoom slider."""

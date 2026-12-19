@@ -211,6 +211,12 @@ annotations only, imported under `TYPE_CHECKING`.
   top-level item is moved as is, otherwise everything goes into a folder named after the
   archive.
 - **`tags.py`.** Reads and writes the `user.xdg.tags` extended attribute.
+- **`i18n.py` and `lang_en.py`.** Interface language. Texts are written in French and pass
+  through `tr()` (templates with named placeholders) or `tr_n()` (counts); in English they
+  are looked up in `lang_en.CATALOG`, keyed by the French text. The language is fixed at the
+  first import: `KESTREL_LANG`, else the `language` setting, else the system language. Qt's
+  default locale follows it, so MIME type names and Qt dialogs match. Dates use
+  `date_format()`, sizes and counts format their own separators per language.
 
 ## Data on disk
 

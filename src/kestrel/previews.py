@@ -15,33 +15,34 @@ from PySide6.QtCore import QRegularExpression, QSize, Qt, QUrl
 from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QToolButton, QVBoxLayout, QWidget
 
+from .i18n import tr
 from .look import T, ui_icon
 
 # --------------------------------------------------------------------------
 # Code highlighting
 # --------------------------------------------------------------------------
-_KW = {
-    "python": "and as assert async await break class continue def del elif else except False finally for "
+_KW = {   # keywords for syntax highlighting, not interface text
+    "python": "and as assert async await break class continue def del elif else except False finally for "  # i18n: no
               "from global if import in is lambda None nonlocal not or pass raise return True try while with yield "
               "match case self",
-    "c": "auto break case char const continue default do double else enum extern float for goto if inline int "
+    "c": "auto break case char const continue default do double else enum extern float for goto if inline int "  # i18n: no
          "long register return short signed sizeof static struct switch typedef union unsigned void volatile while "
          "bool true false nullptr class namespace public private protected template typename virtual override "
          "new delete this using include define ifdef ifndef endif pragma",
-    "rust": "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match "
+    "rust": "as async await break const continue crate dyn else enum extern false fn for if impl in let loop match "  # i18n: no
             "mod move mut pub ref return self Self static struct super trait true type unsafe use where while",
-    "go": "break case chan const continue default defer else fallthrough for func go goto if import interface map "
+    "go": "break case chan const continue default defer else fallthrough for func go goto if import interface map "  # i18n: no
           "package range return select struct switch type var true false nil",
-    "js": "async await break case catch class const continue debugger default delete do else export extends false "
+    "js": "async await break case catch class const continue debugger default delete do else export extends false "  # i18n: no
           "finally for function if import in instanceof let new null return super switch this throw true try "
           "typeof undefined var void while with yield interface type enum implements from of",
-    "java": "abstract boolean break byte case catch char class const continue default do double else enum extends "
+    "java": "abstract boolean break byte case catch char class const continue default do double else enum extends "  # i18n: no
             "final finally float for if implements import instanceof int interface long native new null package "
             "private protected public return short static super switch synchronized this throw throws try void "
             "volatile while true false var val fun",
-    "sh": "if then else elif fi for while until do done case esac function in return local export exit break "
+    "sh": "if then else elif fi for while until do done case esac function in return local export exit break "  # i18n: no
           "continue set unset readonly shift source echo",
-    "sql": "select from where insert into values update set delete create table drop alter join left right inner "
+    "sql": "select from where insert into values update set delete create table drop alter join left right inner "  # i18n: no
            "outer on group by order having limit and or not null as distinct union primary key index",
     "css": "", "json": "true false null", "yaml": "true false null yes no", "ini": "true false",
     "xml": "", "md": "",
@@ -211,7 +212,7 @@ class _PdfPreview(QWidget):
 
     def _page(self, i):
         n = self.doc.pageCount()
-        self.label.setText(f"Page {i + 1} / {n}" if n else "")
+        self.label.setText(tr("Page {i} / {n}", i=i + 1, n=n) if n else "")
 
     def clear(self):
         self.doc.close()
@@ -247,7 +248,7 @@ class _AudioPreview(QWidget):
         self.cover.setAlignment(Qt.AlignCenter)
         self.play = QToolButton()
         self.play.setIconSize(QSize(20, 20))
-        self.play.setToolTip("Lire / pause (Espace dans l'inspecteur)")
+        self.play.setToolTip(tr("Lire / pause (Espace dans l'inspecteur)"))
         self.play.clicked.connect(self.toggle)
         self.seek = QSlider(Qt.Horizontal)
         self.seek.setRange(0, 0)

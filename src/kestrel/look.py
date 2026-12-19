@@ -12,13 +12,14 @@ from PySide6.QtGui import (QIconEngine, QColor, QFont, QFontMetrics, QIcon, QIma
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
 from .core import HOME
+from .i18n import tr
 
 # --------------------------------------------------------------------------
 # Palette
 # --------------------------------------------------------------------------
 DARK = dict(dark=True, head="#141517", side="#1a1b1e", base="#1e2023", hover="#2a2d32",
             sel="#1d5e93", selb="#3b8fdc", seltext="#ffffff", text="#d7dadf", dim="#8b9099",
-            border="#2b2e33", chip="#2e3238", input="#17181b", acc="#3b8fdc", icon="#c4c8ce",
+            border="#2b2e33", chip="#2e3238", input="#17181b", acc="#3b8fdc", icon="#c4c8ce",  # i18n: no
             danger="#e5484d", card="#25282c")
 LIGHT = dict(dark=False, head="#e4e6ea", side="#eff1f3", base="#ffffff", hover="#e8eef6",
              sel="#cde2fb", selb="#2f7ad9", seltext="#10243d", text="#1f2328", dim="#6b7280",
@@ -193,7 +194,7 @@ for _cat, _exts in {
     "disc": "iso img dmg vhd vhdx qcow2 vmdk vdi",
     "pdf": "pdf",
     "book": "epub djvu mobi azw3 cbz cbr",
-    "doc": "doc docx odt rtf pages",
+    "doc": "doc docx odt rtf pages",  # i18n: no
     "sheet": "xls xlsx ods csv tsv numbers",
     "slides": "ppt pptx odp key",
     "code": "py js mjs ts tsx jsx c h cpp hpp cc rs go java kt swift rb php css scss sass less "
@@ -1081,9 +1082,11 @@ class SmoothScroller(QObject):
         fps = (len(st) - 1) / span if span > 0 else 0
         gaps = [(b[0] - a[0]) / 1e6 for a, b in zip(st, st[1:])]
         costs = [c / 1e6 for _, c in st]
-        msg = (f"Défilement : {fps:.0f} i/s · calcul moyen {sum(costs) / len(costs):.1f} ms, max {max(costs):.1f} ms · "
-               f"intervalle max {max(gaps):.1f} ms · cadence ×{self.mult} · écran {self.hz:.0f} Hz · "
-               f"vue {self.area.viewport().width()}×{self.area.viewport().height()}")
+        msg = tr("Défilement : {fps} i/s · calcul moyen {avg} ms, max {cmax} ms · intervalle max {gmax} ms · "
+                 "cadence ×{mult} · écran {hz} Hz · vue {w}×{h}",
+                 fps=f"{fps:.0f}", avg=f"{sum(costs) / len(costs):.1f}", cmax=f"{max(costs):.1f}",
+                 gmax=f"{max(gaps):.1f}", mult=self.mult, hz=f"{self.hz:.0f}",
+                 w=self.area.viewport().width(), h=self.area.viewport().height())
         SCROLL_DEBUG["hook"](msg)
 
     def _move(self, bar, target: int):
@@ -1803,4 +1806,4 @@ def stylesheet() -> str:
     QScrollBar::handle:horizontal:pressed {{ background: {t['acc']}; margin: 2px; border-radius: 5px; }}
     QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; background: none; border: none; }}
     QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
-    """
+    """  # i18n: no

@@ -34,7 +34,9 @@ from PySide6.QtCore import (QAbstractTableModel, QDateTime, QDir, QFileInfo, QFi
                             QMimeData, QMimeDatabase, QModelIndex, Qt, QTimer, QUrl, Signal)
 
 from .core import natural_key
+from .i18n import tr
 
+_DIR_TYPE = tr("Dossier")   # Type column text of folders
 SYNC_BUDGET = 0.025      # seconds of listing allowed on the GUI thread before going async
 SLOW_BATCH_INTERVAL = 1.0   # s between two batches of a folder that is slow to read
 BATCH_INTERVAL = 0.25    # seconds between published batches while a big folder loads
@@ -626,7 +628,7 @@ class DirModel(QAbstractTableModel):
                 return e.size
         elif col == 2:
             def primary(e):  # same text as the Type column
-                return "dossier" if e.is_dir else e.type_text().casefold()
+                return _DIR_TYPE.casefold() if e.is_dir else e.type_text().casefold()
         elif col == 3:
             def primary(e):
                 return e.mtime_ms
@@ -758,7 +760,7 @@ class DirModel(QAbstractTableModel):
             if col == 0:
                 return e.name
             if col == 2:
-                return "Dossier" if e.is_dir else e.type_text()
+                return _DIR_TYPE if e.is_dir else e.type_text()
         return None
 
     def flags(self, index):
@@ -785,16 +787,16 @@ class DirModel(QAbstractTableModel):
         if not new or new == e.name:
             return False
         if "/" in new or new in (".", ".."):
-            self.renameFailed.emit(f"Nom invalide : « {new} »")
+            self.renameFailed.emit(tr("Nom invalide : « {name} »", name=new))
             return False
         dst = os.path.join(os.path.dirname(e.path), new)
         if os.path.lexists(dst):
-            self.renameFailed.emit(f"« {new} » existe déjà")
+            self.renameFailed.emit(tr("« {name} » existe déjà", name=new))
             return False
         try:
             os.rename(e.path, dst)
         except OSError as err:
-            self.renameFailed.emit(f"Impossible de renommer : {err.strerror or err}")
+            self.renameFailed.emit(tr("Impossible de renommer : {error}", error=err.strerror or err))
             return False
         row = index.row()
         if e.expanded:  # its rows below carry the old path: fold it first
@@ -907,5 +909,5 @@ class DirModel(QAbstractTableModel):
         """Type description, as in the Type column."""
         e = self.entry(index)
         if e is None:
-            return "Dossier"
-        return "Dossier" if e.is_dir else e.type_text()
+            return _DIR_TYPE
+        return _DIR_TYPE if e.is_dir else e.type_text()

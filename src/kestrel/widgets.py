@@ -12,6 +12,7 @@ from PySide6.QtGui import (QKeySequence, QAbstractFileIconProvider, QColor, QDes
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QHeaderView, QMainWindow, QToolButton, QWidget
 
 from .core import clean_env
+from .i18n import tr
 from .look import T, ui_icon
 
 
@@ -50,10 +51,10 @@ def shortcut_text(act) -> str:
     return "+".join(_KEY_NAMES.get(x, x) for x in parts) if parts != ["", ""] else "+"
 
 
-_KEY_NAMES = {"Left": "←", "Right": "→", "Up": "↑", "Down": "↓", "Shift": "Maj", "Space": "Espace",
-              "Del": "Suppr", "Ins": "Inser", "Return": "Entrée", "Enter": "Entrée", "Esc": "Échap",
-              "Backspace": "Retour arrière", "PgUp": "Page préc.", "PgDown": "Page suiv.",
-              "Home": "Début", "End": "Fin"}
+_KEY_NAMES = {"Left": "←", "Right": "→", "Up": "↑", "Down": "↓", "Shift": tr("Maj"), "Space": tr("Espace"),
+              "Del": tr("Suppr"), "Ins": tr("Inser"), "Return": tr("Entrée"), "Enter": tr("Entrée"),
+              "Esc": tr("Échap"), "Backspace": tr("Retour arrière"), "PgUp": tr("Page préc."),
+              "PgDown": tr("Page suiv."), "Home": tr("Début"), "End": tr("Fin")}
 
 
 class _ShortcutTip(QObject):
@@ -259,9 +260,9 @@ class WindowControls(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        self.b_min = tool_button("min", "Réduire", win.showMinimized, 16)
-        self.b_max = tool_button("max", "Agrandir", self.toggle_max, 16)
-        self.b_close = tool_button("close", "Fermer", win.close, 16)
+        self.b_min = tool_button("min", tr("Réduire"), win.showMinimized, 16)
+        self.b_max = tool_button("max", tr("Agrandir"), self.toggle_max, 16)
+        self.b_close = tool_button("close", tr("Fermer"), win.close, 16)
         for b in (self.b_min, self.b_max):
             b.setObjectName("winBtn")
         self.b_close.setObjectName("winClose")
@@ -279,7 +280,7 @@ class WindowControls(QWidget):
         """Update the maximize button for the window state."""
         m = self.win.isMaximized()
         self.b_max.setIcon(ui_icon("restore" if m else "max"))
-        self.b_max.setToolTip("Restaurer" if m else "Agrandir")
+        self.b_max.setToolTip(tr("Restaurer") if m else tr("Agrandir"))
 
 
 

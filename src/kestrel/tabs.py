@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QHBoxLayout, QMenu, QSizePolicy, QS
                                QTabBar, QVBoxLayout, QWidget)
 
 from .core import HOME
+from .i18n import tr
 from .look import T, icon_for, ui_icon
 from .folderview import FolderView
 from .widgets import tool_button
@@ -82,7 +83,7 @@ class Pane(QWidget):
         self.bar.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         self.bar.setContextMenuPolicy(Qt.CustomContextMenu)
         self.bar.customContextMenuRequested.connect(self._tab_menu)
-        self.plus = tool_button("plus", "Nouvel onglet",
+        self.plus = tool_button("plus", tr("Nouvel onglet"),
                                 lambda: self.new_tab(self.current_view().current if self.current_view() else HOME), 16)
         self.plus.setFixedSize(34, 30)
         hl.addLayout(self.left_slot)
@@ -231,7 +232,7 @@ class Pane(QWidget):
                 and not self.win.panes[1].isVisible()):
             v = self.stack.widget(i)
             if v.locked:
-                v.toast("Onglet verrouillé — déverrouillez-le pour le fermer")
+                v.toast(tr("Onglet verrouillé — déverrouillez-le pour le fermer"))
                 return False
             self.win.close()
             return True
@@ -243,7 +244,7 @@ class Pane(QWidget):
             return False
         v = self.stack.widget(i)
         if v.locked and not force:
-            v.toast("Onglet verrouillé — déverrouillez-le pour le fermer")
+            v.toast(tr("Onglet verrouillé — déverrouillez-le pour le fermer"))
             return False
         if self.count() <= 1:
             if self is self.win.panes[1] and self.isVisible():
@@ -318,21 +319,21 @@ class Pane(QWidget):
             a.triggered.connect(slot)
             m.addAction(a)
             return a
-        act("arrow-left", "Décaler l'onglet à gauche", lambda: (self.bar.setCurrentIndex(i), self.move_tab(-1)),
+        act("arrow-left", tr("Décaler l'onglet à gauche"), lambda: (self.bar.setCurrentIndex(i), self.move_tab(-1)),
             "tableft", i > 0)
-        act("arrow-right", "Décaler l'onglet à droite", lambda: (self.bar.setCurrentIndex(i), self.move_tab(1)),
+        act("arrow-right", tr("Décaler l'onglet à droite"), lambda: (self.bar.setCurrentIndex(i), self.move_tab(1)),
             "tabright", i < self.count() - 1)
         m.addSeparator()
-        act("window", "Ouvrir dans une nouvelle fenêtre", lambda: self.win.open_in_window(v.current))
-        act("tab", "Dupliquer l'onglet", lambda: self.new_tab(v.current, history=(v.history, v.hpos)))
-        act("panel-right", "Déplacer vers l'autre panneau", lambda: self.win.move_tab_to_pane(self, i, None))
-        act("lock-open" if v.locked else "lock", "Déverrouiller l'onglet" if v.locked else "Verrouiller l'onglet",
+        act("window", tr("Ouvrir dans une nouvelle fenêtre"), lambda: self.win.open_in_window(v.current))
+        act("tab", tr("Dupliquer l'onglet"), lambda: self.new_tab(v.current, history=(v.history, v.hpos)))
+        act("panel-right", tr("Déplacer vers l'autre panneau"), lambda: self.win.move_tab_to_pane(self, i, None))
+        act("lock-open" if v.locked else "lock", tr("Déverrouiller l'onglet") if v.locked else tr("Verrouiller l'onglet"),
             lambda: v.set_locked(not v.locked))
         m.addSeparator()
-        act("close", "Fermer l'onglet", lambda: self.user_close_tab(i), "closetab", not v.locked)
-        act(None, "Fermer les autres onglets", lambda: self.close_others(i))
-        act(None, "Fermer les onglets à droite", lambda: self.close_right(i), None, i < self.count() - 1)
-        act(None, "Fermer tous les onglets", self.close_all, "closealltabs")
+        act("close", tr("Fermer l'onglet"), lambda: self.user_close_tab(i), "closetab", not v.locked)
+        act(None, tr("Fermer les autres onglets"), lambda: self.close_others(i))
+        act(None, tr("Fermer les onglets à droite"), lambda: self.close_right(i), None, i < self.count() - 1)
+        act(None, tr("Fermer tous les onglets"), self.close_all, "closealltabs")
         m.exec(self.bar.mapToGlobal(pos))
 
     def _start_tab_drag(self, i):

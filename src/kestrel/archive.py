@@ -15,6 +15,7 @@ import zipfile
 from PySide6.QtCore import QObject, Signal
 
 from .core import unique_dest, clean_env
+from .i18n import tr
 
 TAR_MODES = {"tar.gz": "w:gz", "tar.xz": "w:xz", "tar.bz2": "w:bz2", "tar": "w"}
 COMPOUND = (".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz", ".tar.lzma", ".tar.z")
@@ -43,15 +44,15 @@ def _safe_member(m, out: str):
         return p == base or p.startswith(base + os.sep)
     name = m.name
     if os.path.isabs(name) or not inside(os.path.join(base, name)):
-        raise tarfile.TarError(f"« {name} » serait extrait hors du dossier de destination")
+        raise tarfile.TarError(tr("« {name} » serait extrait hors du dossier de destination", name=name))
     if m.ischr() or m.isblk() or m.isfifo():
-        raise tarfile.TarError(f"« {name} » est un fichier spécial (périphérique ou tube)")
+        raise tarfile.TarError(tr("« {name} » est un fichier spécial (périphérique ou tube)", name=name))
     if m.issym():
         target = os.path.join(base, os.path.dirname(name), m.linkname)
         if os.path.isabs(m.linkname) or not inside(target):
-            raise tarfile.TarError(f"le lien « {name} » pointe hors du dossier de destination")
+            raise tarfile.TarError(tr("le lien « {name} » pointe hors du dossier de destination", name=name))
     if m.islnk() and (os.path.isabs(m.linkname) or not inside(os.path.join(base, m.linkname))):
-        raise tarfile.TarError(f"le lien « {name} » pointe hors du dossier de destination")
+        raise tarfile.TarError(tr("le lien « {name} » pointe hors du dossier de destination", name=name))
     m = copy.copy(m)
     # like the data filter: no set-id / sticky bits, no group or other write, owner can read/write
     m.mode = (m.mode & 0o755) | (0o700 if m.isdir() else 0o600)
@@ -75,10 +76,10 @@ def seven_zip() -> str | None:
 
 def compress_formats() -> list[tuple[str, str]]:
     """(key, label) of the offered formats."""
-    fmts = [("zip", "Archive ZIP (.zip)"), ("tar.gz", "Archive TAR/GZip (.tar.gz)"),
-            ("tar.xz", "Archive TAR/XZ (.tar.xz)")]
+    fmts = [("zip", tr("Archive ZIP (.zip)")), ("tar.gz", tr("Archive TAR/GZip (.tar.gz)")),
+            ("tar.xz", tr("Archive TAR/XZ (.tar.xz)"))]
     if seven_zip():
-        fmts.append(("7z", "Archive 7-Zip (.7z)"))
+        fmts.append(("7z", tr("Archive 7-Zip (.7z)")))
     return fmts
 
 
@@ -97,7 +98,7 @@ def archive_stem(path: str) -> str:
     for suf in COMPOUND:
         if low.endswith(suf):
             return name[: -len(suf)] or name
-    return name.rsplit(".", 1)[0] if "." in name[1:] else name + "-extrait"
+    return name.rsplit(".", 1)[0] if "." in name[1:] else name + tr("-extrait")
 
 
 def default_archive_name(paths: list[str]) -> str:
@@ -166,12 +167,12 @@ def compress(paths: list[str], dest: str, fmt: str, progress=None, cancelled=lam
         elif fmt == "7z":
             exe = seven_zip()
             if not exe:
-                raise OSError("7-Zip n'est pas installé (paquet 7zip ou p7zip)")
+                raise OSError(tr("7-Zip n'est pas installé (paquet 7zip ou p7zip)"))
             root = os.path.dirname(os.path.normpath(paths[0]))
             names = [os.path.basename(os.path.normpath(p)) for p in paths]
             _run_tool([exe, "a", "-t7z", "-y", "-bsp1", dest, "--", *names], root, progress, cancelled, total)
         else:
-            raise ValueError(f"format inconnu : {fmt}")
+            raise ValueError(tr("format inconnu : {fmt}", fmt=fmt))
     except BaseException:
         try:
             os.remove(dest)
@@ -207,14 +208,14 @@ def _run_tool(cmd, cwd, progress, cancelled, total=100):
     rc = proc.wait()
     if rc != 0:
         msg = (err[0] if err else b"").decode(errors="replace").strip().splitlines()
-        raise OSError(msg[-1] if msg else f"{os.path.basename(cmd[0])} a échoué (code {rc})")
+        raise OSError(msg[-1] if msg else tr("{tool} a échoué (code {rc})", tool=os.path.basename(cmd[0]), rc=rc))
 
 
 def _safe(dest_root: str, name: str) -> str:
     """Return the real target path of name inside dest_root; refuse path traversal."""
     target = os.path.realpath(os.path.join(dest_root, name))
     if not (target + os.sep).startswith(os.path.realpath(dest_root) + os.sep) and target != os.path.realpath(dest_root):
-        raise OSError(f"chemin refusé dans l'archive : {name}")
+        raise OSError(tr("chemin refusé dans l'archive : {name}", name=name))
     return target
 
 
@@ -280,7 +281,7 @@ def _extract_raw(archive: str, out: str, progress, cancelled):
     if _which("unar"):
         _run_tool([_which("unar"), "-f", "-o", out, archive], out, None, cancelled)
         return
-    raise OSError("aucun outil pour ce format : installez 7zip (ou p7zip), libarchive (bsdtar) ou unrar")
+    raise OSError(tr("aucun outil pour ce format : installez 7zip (ou p7zip), libarchive (bsdtar) ou unrar"))
 
 
 def extract(archive: str, dest_dir: str, subfolder: str = "auto", progress=None, cancelled=lambda: False) -> str:
@@ -337,9 +338,9 @@ class ArchiveWorker(QObject):
                     except Cancelled:
                         raise
                     except Exception as exc:  # noqa: BLE001
-                        errors.append(f"{os.path.basename(arc)} : {exc}")
+                        errors.append(tr("{name} : {error}", name=os.path.basename(arc), error=exc))
         except Cancelled:
-            errors.append("Opération annulée")
+            errors.append(tr("Opération annulée"))
         except Exception as exc:  # noqa: BLE001
             errors.append(str(exc))
         self.progress.emit(1000, 1000, "")

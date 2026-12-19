@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QLineEdit, QListWid
                                QListWidgetItem, QMenu, QVBoxLayout)
 
 from .core import fuzzy_score, natural_key, pretty_path
+from .i18n import LANG, tr
 from .look import T, ActionDelegate, icon_for, smooth, ui_icon
 
 if TYPE_CHECKING:
@@ -113,7 +114,7 @@ class GoToPicker(QuickPicker):
     _found = Signal(int, str, list)
     def __init__(self, win: "MainWindow"):
         """Create the picker and follow the file index progress."""
-        super().__init__(win, "Aller à… (nom de fichier ou de dossier, ou chemin)")
+        super().__init__(win, tr("Aller à… (nom de fichier ou de dossier, ou chemin)"))
         self.win = win
         self._search_gen = 0
         self._searching = ""   # query of the search running in the background, if any
@@ -131,9 +132,10 @@ class GoToPicker(QuickPicker):
     @Slot(int)
     def _progress(self, n):
         """Show the indexed item count and key hints."""
-        state = "prêt" if self.win.index.ready and not self.win.index.running else "indexation…"
-        self.hint.setText(f"{n:,} éléments indexés ({state})   ·   Entrée : ouvrir   ·   Ctrl+Entrée : nouvel onglet"
-                          .replace(",", " "))
+        state = tr("prêt") if self.win.index.ready and not self.win.index.running else tr("indexation…")
+        count = f"{n:,}".replace(",", " ") if LANG == "fr" else f"{n:,}"
+        self.hint.setText(tr("{n} éléments indexés ({state})   ·   Entrée : ouvrir   ·   Ctrl+Entrée : nouvel onglet",
+                             n=count, state=state))
 
     def flush(self):
         """Also wait for a background search still running for the current text."""
@@ -221,7 +223,7 @@ class GoToPicker(QuickPicker):
 class ActionPopup(QFrame):
     """Searchable action list with shortcut chips (context menu and palette)."""
 
-    def __init__(self, parent, placeholder="Rechercher une commande…"):
+    def __init__(self, parent, placeholder=tr("Rechercher une commande…")):
         """Build the search field, action list and submenu hover timers."""
         super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
         self.setObjectName("popup")
@@ -463,7 +465,7 @@ class CommandPalette(ActionPopup):
     """Command palette: every window action, searchable by name."""
     def __init__(self, win):
         """Create the palette for a main window."""
-        super().__init__(win, "Commande…")
+        super().__init__(win, tr("Commande…"))
         self.win = win
 
     def popup(self):

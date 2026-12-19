@@ -14,6 +14,7 @@ from PySide6.QtWidgets import QInputDialog, QMenu, QMessageBox
 
 from .core import APP_NAME, clean_env, open_terminal
 from . import archive, tags
+from .i18n import tr, tr_n
 from .look import ui_icon
 from .folderview import FolderView
 from .pickers import ActionPopup
@@ -76,32 +77,32 @@ class FileMenuMixin:
         items = []
         if all_dirs:
             items += [a["open"], a["opentab"],
-                      T_("Ouvrir dans une nouvelle fenêtre", lambda: [self.open_in_window(p) for p in paths], "window"),
-                      T_("Ouvrir dans le panneau scindé", lambda: self.open_in_split(paths[0]), "columns")]
+                      T_(tr("Ouvrir dans une nouvelle fenêtre"), lambda: [self.open_in_window(p) for p in paths], "window"),
+                      T_(tr("Ouvrir dans le panneau scindé"), lambda: self.open_in_split(paths[0]), "columns")]
         else:
             mt = QMimeDatabase().mimeTypeForFile(paths[0])
             from .properties import default_app
             app = default_app(mt.name())
             if app is not None:
-                items.append(T_(f"Ouvrir avec {app.name}", lambda: self._launch(app, paths), qicon=app.qicon()))
+                items.append(T_(tr("Ouvrir avec {app}", app=app.name), lambda: self._launch(app, paths), qicon=app.qicon()))
             else:
                 items.append(a["open"])
-        items.append(T_("Ouvrir avec", menu=self._open_with_menu(paths, holder), icon="app"))
+        items.append(T_(tr("Ouvrir avec"), menu=self._open_with_menu(paths, holder), icon="app"))
         items += [None, a["cut"], a["copy"], a["copypath"], a["dup"], a["rename"]]
         if len(paths) > 1:
             items.append(a["batch"])
         items += [None, a["trash"], a["delete"], None]
         term_dir = paths[0] if os.path.isdir(paths[0]) else os.path.dirname(paths[0])
-        items.append(T_("Ouvrir un terminal ici", lambda: self._terminal_at(term_dir), "terminal"))
-        items.append(T_("Déplacer vers un nouveau dossier…", lambda: self.move_to_new_folder(paths), "folder-move"))
-        items.append(T_("Compresser", menu=self._compress_menu(paths, holder), icon="archive"))
+        items.append(T_(tr("Ouvrir un terminal ici"), lambda: self._terminal_at(term_dir), "terminal"))
+        items.append(T_(tr("Déplacer vers un nouveau dossier…"), lambda: self.move_to_new_folder(paths), "folder-move"))
+        items.append(T_(tr("Compresser"), menu=self._compress_menu(paths, holder), icon="archive"))
         if all(archive.is_archive(p) for p in paths):
-            items.append(T_("Extraire", menu=self._extract_menu(paths, holder), icon="extract"))
+            items.append(T_(tr("Extraire"), menu=self._extract_menu(paths, holder), icon="extract"))
         if tags.supported(paths[0]):
-            items.append(T_("Attribuer des étiquettes", menu=self._tags_menu(paths, holder), icon="tag"))
+            items.append(T_(tr("Attribuer des étiquettes"), menu=self._tags_menu(paths, holder), icon="tag"))
         share = self._share_menu(paths, holder)
         if share is not None:
-            items.append(T_("Partager", menu=share, icon="share"))
+            items.append(T_(tr("Partager"), menu=share, icon="share"))
         if all_dirs:
             items.append(a["bookmark"])
         items += [None, a["props"]]
@@ -110,12 +111,12 @@ class FileMenuMixin:
     def _launch(self, app, paths):
         """Launch an application on paths, warning on failure."""
         if not app.launch(paths):
-            QMessageBox.warning(self, APP_NAME, f"Impossible de lancer {app.name}.")
+            QMessageBox.warning(self, APP_NAME, tr("Impossible de lancer {app}.", app=app.name))
 
     def _terminal_at(self, path):
         """Open a terminal in path."""
         if not open_terminal(path):
-            QMessageBox.information(self, APP_NAME, "Aucun terminal trouvé.")
+            QMessageBox.information(self, APP_NAME, tr("Aucun terminal trouvé."))
 
     def _menu(self, holder, title=""):
         """Create a submenu deleted together with holder."""
@@ -134,11 +135,11 @@ class FileMenuMixin:
         if dflt is not None and dflt.id not in {x.id for x in rec}:
             rec.insert(0, dflt)
         for app in rec[:14]:
-            act = m.addAction(app.qicon(), app.name + ("  (par défaut)" if dflt is not None and app.id == dflt.id else ""))
+            act = m.addAction(app.qicon(), app.name + (tr("  (par défaut)") if dflt is not None and app.id == dflt.id else ""))
             act.triggered.connect(lambda _=False, app=app: QTimer.singleShot(0, lambda: self._launch(app, paths)))
         if rec:
             m.addSeparator()
-        m.addAction(ui_icon("app"), "Autre application…").triggered.connect(
+        m.addAction(ui_icon("app"), tr("Autre application…")).triggered.connect(
             lambda: QTimer.singleShot(0, self.open_with))
         return m
 
@@ -147,10 +148,10 @@ class FileMenuMixin:
         m = self._menu(holder)
         base = archive.default_archive_name(paths)
         for fmt, label in archive.compress_formats():
-            m.addAction(ui_icon("archive"), f"Ici ({base}.{fmt})").triggered.connect(
+            m.addAction(ui_icon("archive"), tr("Ici ({name})", name=f"{base}.{fmt}")).triggered.connect(
                 lambda _=False, fmt=fmt: QTimer.singleShot(0, lambda: self.compress(paths, fmt)))
         m.addSeparator()
-        m.addAction(ui_icon("archive"), "Compresser vers…").triggered.connect(
+        m.addAction(ui_icon("archive"), tr("Compresser vers…")).triggered.connect(
             lambda: QTimer.singleShot(0, lambda: self.compress_dialog(paths)))
         return m
 
@@ -158,14 +159,15 @@ class FileMenuMixin:
         """Build the "Extract" submenu."""
         m = self._menu(holder)
         here = os.path.dirname(paths[0])
-        m.addAction(ui_icon("extract"), "Extraire ici (sous-dossier si nécessaire)").triggered.connect(
+        m.addAction(ui_icon("extract"), tr("Extraire ici (sous-dossier si nécessaire)")).triggered.connect(
             lambda: QTimer.singleShot(0, lambda: self.extract(paths, here, "auto")))
         names = [archive.archive_stem(p) for p in paths]
-        label = f"« {names[0]} »" if len(names) == 1 else "au nom de chaque archive"
-        m.addAction(ui_icon("folder-plus"), f"Extraire dans un dossier {label}").triggered.connect(
+        label = (tr("Extraire dans un dossier « {name} »", name=names[0]) if len(names) == 1
+                 else tr("Extraire dans un dossier au nom de chaque archive"))
+        m.addAction(ui_icon("folder-plus"), label).triggered.connect(
             lambda: QTimer.singleShot(0, lambda: self.extract(paths, here, "always")))
         m.addSeparator()
-        m.addAction(ui_icon("folder"), "Extraire vers…").triggered.connect(
+        m.addAction(ui_icon("folder"), tr("Extraire vers…")).triggered.connect(
             lambda: QTimer.singleShot(0, lambda: self.extract_to(paths)))
         return m
 
@@ -185,7 +187,7 @@ class FileMenuMixin:
             act.toggled.connect(lambda on, t=t: self._apply_tag(paths, t, on))
         if known:
             m.addSeparator()
-        m.addAction(ui_icon("plus"), "Nouvelle étiquette…").triggered.connect(
+        m.addAction(ui_icon("plus"), tr("Nouvelle étiquette…")).triggered.connect(
             lambda: QTimer.singleShot(0, lambda: self._new_tag(paths)))
         return m
 
@@ -193,13 +195,13 @@ class FileMenuMixin:
         """Add or remove a tag on paths."""
         errors = tags.toggle_tag(paths, tag, on)
         if errors:
-            QMessageBox.warning(self, APP_NAME, "Étiquette non appliquée :\n\n" + "\n".join(errors[:10]))
+            QMessageBox.warning(self, APP_NAME, tr("Étiquette non appliquée :") + "\n\n" + "\n".join(errors[:10]))
         else:
-            self.toast(f"Étiquette « {tag} » {'ajoutée' if on else 'retirée'}")
+            self.toast(tr("Étiquette « {tag} » ajoutée", tag=tag) if on else tr("Étiquette « {tag} » retirée", tag=tag))
 
     def _new_tag(self, paths):
         """Ask for a new tag name, remember it and apply it."""
-        name, ok = QInputDialog.getText(self, "Nouvelle étiquette", "Nom de l'étiquette :")
+        name, ok = QInputDialog.getText(self, tr("Nouvelle étiquette"), tr("Nom de l'étiquette :"))
         name = name.strip().replace(",", " ")
         if not ok or not name:
             return
@@ -216,12 +218,12 @@ class FileMenuMixin:
             return None
         m = self._menu(holder)
         if shutil.which("xdg-email"):
-            m.addAction(ui_icon("mail"), "Envoyer par courriel…").triggered.connect(
+            m.addAction(ui_icon("mail"), tr("Envoyer par courriel…")).triggered.connect(
                 lambda: QTimer.singleShot(0, lambda: self._send_mail(files)))
         for dev_id, name in self._kdeconnect_devices():
-            m.addAction(ui_icon("phone"), f"Envoyer vers {name} (KDE Connect)").triggered.connect(
+            m.addAction(ui_icon("phone"), tr("Envoyer vers {device} (KDE Connect)", device=name)).triggered.connect(
                 lambda _=False, d=dev_id, n=name: QTimer.singleShot(0, lambda: self._send_kdeconnect(d, n, files)))
-        m.addAction(ui_icon("copy"), "Copier le chemin").triggered.connect(lambda: self.acts["copypath"].trigger())
+        m.addAction(ui_icon("copy"), tr("Copier le chemin")).triggered.connect(lambda: self.acts["copypath"].trigger())
         return m
 
     def _kdeconnect_devices(self) -> list[tuple[str, str]]:
@@ -272,7 +274,7 @@ class FileMenuMixin:
         """Send files to a KDE Connect device."""
         for f in files:
             subprocess.Popen(["kdeconnect-cli", "-d", dev_id, "--share", f], env=clean_env(), start_new_session=True)
-        self.toast(f"{len(files)} fichier(s) envoyé(s) vers {name}")
+        self.toast(tr_n(len(files), "{n} fichier envoyé vers {device}", "{n} fichiers envoyés vers {device}", device=name))
 
     def open_in_split(self, path):
         """Open path in the second pane, opening the split if needed."""

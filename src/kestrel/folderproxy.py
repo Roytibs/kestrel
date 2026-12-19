@@ -6,6 +6,7 @@ from PySide6.QtCore import QSortFilterProxyModel, Qt
 from PySide6.QtGui import QColor
 
 from .core import fuzzy_score, human_size
+from .i18n import date_format, tr, tr_n
 from .look import T, icon_for, services
 
 
@@ -15,7 +16,7 @@ from .look import T, icon_for, services
 class FolderProxy(QSortFilterProxyModel):
     """Sort/filter proxy for a folder view: folders first (optional), natural sort,
     fuzzy name filter, folder sizes/counts from the stats service, and a per-role data cache."""
-    HEADERS = ("Nom", "Taille", "Type", "Modifié le", "Créé le", "Dossiers", "Fichiers")
+    HEADERS = (tr("Nom"), tr("Taille"), tr("Type"), tr("Modifié le"), tr("Créé le"), tr("Dossiers"), tr("Fichiers"))
 
     def __init__(self, parent=None):
         """Set up the filter state and clear the data cache on any model change."""
@@ -120,11 +121,11 @@ class FolderProxy(QSortFilterProxyModel):
             return "—"
         if short:
             n = dirs + files
-            return f"{n} élément{'s' if n > 1 else ''}"
+            return tr_n(n, "{n} élément", "{n} éléments")
         return human_size(size) + ("+" if partial else "")
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
-        """Return French column titles and right-align numeric columns."""
+        """Return the column titles and right-align numeric columns."""
         if orientation == Qt.Horizontal and section < 7:
             if role == Qt.DisplayRole:
                 return self.HEADERS[section]
@@ -148,14 +149,14 @@ class FolderProxy(QSortFilterProxyModel):
                 return human_size(src.size(si))
             if col == 2:
                 if src.isDir(si):
-                    return "Dossier"
+                    return tr("Dossier")
                 return super().data(index, role)
             if col == 3:
                 dt = src.lastModified(si)
-                return dt.toString("dd/MM/yyyy HH:mm") if dt.isValid() else ""
+                return dt.toString(date_format()) if dt.isValid() else ""
             if col == 4:
                 bt = src.fileInfo(si).birthTime()
-                return bt.toString("dd/MM/yyyy HH:mm") if bt.isValid() else "--"
+                return bt.toString(date_format()) if bt.isValid() else "--"
             if col in (5, 6):
                 if not src.isDir(si):
                     return "--"

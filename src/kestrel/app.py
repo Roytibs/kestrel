@@ -18,7 +18,8 @@ from PySide6.QtWidgets import (QApplication, QDialog, QMainWindow, QMessageBox, 
 
 from .core import (APP_NAME, APP_VERSION, HOME, FileIndex, InstallDialog, install, is_installed,
                    pretty_path, uninstall)
-from . import look
+from . import i18n, look
+from .i18n import tr
 from . import shortcuts
 from .inspector import Inspector
 from .filemenu import FileMenuMixin
@@ -86,7 +87,7 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         self.sidebar = Sidebar(self)
         self.sidebar.navigate.connect(self._sidebar_nav)
         self.sidebar.b_collapse.clicked.connect(lambda: self.toggle_sidebar(False))
-        self.b_expand = tool_button("sidebar", "Afficher la barre latérale",
+        self.b_expand = tool_button("sidebar", tr("Afficher la barre latérale"),
                                     lambda: self.toggle_sidebar(True), 17, action="sidebar")
         self.b_expand.setFixedSize(40, 38)
         self.b_expand.hide()
@@ -238,14 +239,14 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         p = host.mapFromGlobal(QCursor.pos())
         r = host.rect()
         if p.x() > r.width() * 0.72:
-            return "right", QRect(r.width() // 2, 0, r.width() - r.width() // 2, r.height()), "Scinder à droite"
+            return "right", QRect(r.width() // 2, 0, r.width() - r.width() // 2, r.height()), tr("Scinder à droite")
         if p.y() > r.height() * 0.72:
-            return "bottom", QRect(0, r.height() // 2, r.width(), r.height() - r.height() // 2), "Scinder en bas"
+            return "bottom", QRect(0, r.height() // 2, r.width(), r.height() - r.height() // 2), tr("Scinder en bas")
         for pane in self.panes:
             if pane.isVisible():
                 g = QRect(pane.mapTo(host, QPoint(0, 0)), pane.size())
                 if g.contains(p):
-                    return ("pane", pane), g, "Déplacer ici"
+                    return ("pane", pane), g, tr("Déplacer ici")
         return None, None, ""
 
     def _tab_drag_event(self, ev):
@@ -451,77 +452,77 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
             self.acts[key] = a
             return a
         V = lambda: self.view()  # noqa: E731
-        add("goto", "Aller à…", ["Ctrl+P", "Ctrl+G"], self.goto.popup, "search")
-        add("palette", "Palette de commandes…", "Ctrl+Shift+P", self.palette_.popup, "palette")
-        add("newtab", "Nouvel onglet", "Ctrl+T", lambda: self.active_pane.new_tab(V().current), "tab")
-        add("closetab", "Fermer l'onglet", "Ctrl+W", lambda: self.active_pane.user_close_tab(self.active_pane.currentIndex()), "close")
-        add("reopen", "Rouvrir l'onglet fermé", "Ctrl+Shift+T", self.reopen_tab, "refresh")
-        add("nexttab", "Onglet suivant", "Ctrl+Tab", lambda: self._cycle_tab(1))
-        add("prevtab", "Onglet précédent", "Ctrl+Shift+Tab", lambda: self._cycle_tab(-1))
-        add("split", "Vue scindée", "Ctrl+\\", self.toggle_split, "split", checkable=True)
-        add("splitright", "Scinder à droite", "Ctrl+Shift+S", lambda: self.split_to(Qt.Horizontal), "panel-right")
-        add("splitbottom", "Scinder en bas", "Ctrl+S", lambda: self.split_to(Qt.Vertical), "panel-bottom")
-        add("tableft", "Décaler l'onglet à gauche", "Ctrl+Shift+PgUp", lambda: self.active_pane.move_tab(-1), "arrow-left")
-        add("tabright", "Décaler l'onglet à droite", "Ctrl+Shift+PgDown", lambda: self.active_pane.move_tab(1), "arrow-right")
-        add("closealltabs", "Fermer tous les onglets", "Ctrl+Shift+W", lambda: self.active_pane.close_all())
-        add("locktab", "Verrouiller l'onglet", None, lambda: V().set_locked(not V().locked), "lock", checkable=True)
-        add("newwindow", "Ouvrir dans une nouvelle fenêtre", "Ctrl+N", lambda: self.open_in_window(V().current), "window")
-        add("inspectorpos", "Inspecteur à droite / en bas", None, self.toggle_inspector_pos, "panel-bottom")
-        add("recursive", "Filtrer dans les sous-dossiers", "Ctrl+Shift+F", self.recursive_filter, "subfolders",
+        add("goto", tr("Aller à…"), ["Ctrl+P", "Ctrl+G"], self.goto.popup, "search")
+        add("palette", tr("Palette de commandes…"), "Ctrl+Shift+P", self.palette_.popup, "palette")
+        add("newtab", tr("Nouvel onglet"), "Ctrl+T", lambda: self.active_pane.new_tab(V().current), "tab")
+        add("closetab", tr("Fermer l'onglet"), "Ctrl+W", lambda: self.active_pane.user_close_tab(self.active_pane.currentIndex()), "close")
+        add("reopen", tr("Rouvrir l'onglet fermé"), "Ctrl+Shift+T", self.reopen_tab, "refresh")
+        add("nexttab", tr("Onglet suivant"), "Ctrl+Tab", lambda: self._cycle_tab(1))
+        add("prevtab", tr("Onglet précédent"), "Ctrl+Shift+Tab", lambda: self._cycle_tab(-1))
+        add("split", tr("Vue scindée"), "Ctrl+\\", self.toggle_split, "split", checkable=True)
+        add("splitright", tr("Scinder à droite"), "Ctrl+Shift+S", lambda: self.split_to(Qt.Horizontal), "panel-right")
+        add("splitbottom", tr("Scinder en bas"), "Ctrl+S", lambda: self.split_to(Qt.Vertical), "panel-bottom")
+        add("tableft", tr("Décaler l'onglet à gauche"), "Ctrl+Shift+PgUp", lambda: self.active_pane.move_tab(-1), "arrow-left")
+        add("tabright", tr("Décaler l'onglet à droite"), "Ctrl+Shift+PgDown", lambda: self.active_pane.move_tab(1), "arrow-right")
+        add("closealltabs", tr("Fermer tous les onglets"), "Ctrl+Shift+W", lambda: self.active_pane.close_all())
+        add("locktab", tr("Verrouiller l'onglet"), None, lambda: V().set_locked(not V().locked), "lock", checkable=True)
+        add("newwindow", tr("Ouvrir dans une nouvelle fenêtre"), "Ctrl+N", lambda: self.open_in_window(V().current), "window")
+        add("inspectorpos", tr("Inspecteur à droite / en bas"), None, self.toggle_inspector_pos, "panel-bottom")
+        add("recursive", tr("Filtrer dans les sous-dossiers"), "Ctrl+Shift+F", self.recursive_filter, "subfolders",
             checkable=True)
-        add("content_search", "Chercher dans le contenu des fichiers", "Ctrl+Alt+F", self.content_filter,
+        add("content_search", tr("Chercher dans le contenu des fichiers"), "Ctrl+Alt+F", self.content_filter,
             "text-search", checkable=True)
-        add("mixed", "Mélanger dossiers et fichiers", None, lambda: V()._toggle_mixed(), "list", checkable=True)
-        add("listmode", "Affichage liste", "Ctrl+3", lambda: self.set_mode(2), "list", checkable=True)
-        add("treemode", "Affichage arbre", "Ctrl+4", lambda: self.set_mode(1), "subfolders", checkable=True)
-        add("otherpane", "Passer à l'autre panneau", "F6", self.switch_pane)
-        add("preview", "Inspecteur", ["Space", "F3"], self.toggle_preview, "eye", checkable=True)
-        add("sidebar", "Barre latérale", "Ctrl+B", lambda: self.toggle_sidebar(not self.sidebar.isVisible()), "sidebar",
+        add("mixed", tr("Mélanger dossiers et fichiers"), None, lambda: V()._toggle_mixed(), "list", checkable=True)
+        add("listmode", tr("Affichage liste"), "Ctrl+3", lambda: self.set_mode(2), "list", checkable=True)
+        add("treemode", tr("Affichage arbre"), "Ctrl+4", lambda: self.set_mode(1), "subfolders", checkable=True)
+        add("otherpane", tr("Passer à l'autre panneau"), "F6", self.switch_pane)
+        add("preview", tr("Inspecteur"), ["Space", "F3"], self.toggle_preview, "eye", checkable=True)
+        add("sidebar", tr("Barre latérale"), "Ctrl+B", lambda: self.toggle_sidebar(not self.sidebar.isVisible()), "sidebar",
             checkable=True)
-        add("back", "Précédent", "Alt+Left", lambda: V().back(), "back")
-        add("forward", "Suivant", "Alt+Right", lambda: V().forward(), "forward")
-        add("up", "Dossier parent", ["Alt+Up", "Backspace"], lambda: V().up(), "up")
-        add("home", "Dossier personnel", "Alt+Home", lambda: V().navigate(HOME), "home")
-        add("address", "Modifier le chemin", ["Ctrl+L", "Alt+D"], lambda: V().pathbar.start_edit(), "rename")
-        add("filter", "Filtrer le dossier", "Ctrl+F", lambda: V().filter.setFocus(), "search")
-        add("refresh", "Actualiser", "F5", lambda: V().refresh(), "refresh")
-        add("open", "Ouvrir", None, lambda: V().open_selected(), "open")
-        add("opentab", "Ouvrir dans un nouvel onglet", None, self.open_in_tab, "tab")
-        add("openwith", "Ouvrir avec…", None, self.open_with, "open")
-        add("rename", "Renommer", "F2", self.rename, "rename")
-        add("batch", "Renommage par lot…", "Ctrl+Shift+R", self.batch_rename, "batch")
-        add("copy", "Copier", "Ctrl+C", lambda: self.clip_set(False), "copy")
-        add("cut", "Couper", "Ctrl+X", lambda: self.clip_set(True), "cut")
-        add("paste", "Coller", "Ctrl+V", self.paste, "paste")
-        add("dup", "Dupliquer", "Ctrl+Shift+D", self.duplicate, "copy")
-        add("copyto", "Copier vers l'autre panneau", "F7", lambda: self.to_other(False), "copy")
-        add("moveto", "Déplacer vers l'autre panneau", "F8", lambda: self.to_other(True), "forward")
-        add("copypath", "Copier le chemin", "Ctrl+Shift+C", self.copy_path, "link")
-        add("trash", "Mettre à la corbeille", "Delete", self.trash, "trash")
-        add("delete", "Supprimer définitivement", "Shift+Delete", self.delete_perm, "trash")
-        add("newfolder", "Nouveau dossier", "Ctrl+Shift+N", self.new_folder, "folder-plus")
-        add("newfile", "Nouveau fichier", "Ctrl+Alt+N", self.new_file, "file-plus")
-        add("selectall", "Tout sélectionner", "Ctrl+A", lambda: V().view().selectAll(), "check")
-        add("hidden", "Afficher les fichiers cachés", "Ctrl+H", self.toggle_hidden, "eye", checkable=True)
-        add("previews", "Afficher les aperçus", "F12", self.toggle_previews, "image", checkable=True)
-        add("details", "Affichage détails", "Ctrl+1", lambda: self.set_mode(0), "list", checkable=True)
-        add("icons", "Affichage vignettes", "Ctrl+2", lambda: self.set_mode(3), "grid", checkable=True)
-        add("zoomin", "Agrandir l'affichage", "Ctrl+=", lambda: V().step_level(1))
-        add("zoomout", "Réduire l'affichage", "Ctrl+-", lambda: V().step_level(-1))
-        add("bookmark", "Ajouter / retirer des favoris", "Ctrl+D", lambda: self.toggle_bookmark(V().current), "bookmark")
-        add("terminal", "Ouvrir un terminal ici", "Ctrl+Alt+T", self.terminal, "terminal")
-        add("props", "Propriétés", "Alt+Return", self.properties, "info")
-        add("reindex", "Reconstruire l'index « Aller à »", None, self.reindex, "refresh")
-        add("theme", "Basculer thème clair / sombre", None, self.toggle_theme, "theme")
-        add("nativeframe", "Utiliser la barre de titre du système", None, self.toggle_native_frame, checkable=True)
-        add("gpurender", "Rendu par la carte graphique (expérimental)", None, self.toggle_gpu, checkable=True)
-        add("scrolldebug", "Diagnostic du défilement", "Ctrl+Shift+F12", self.toggle_scroll_debug, checkable=True)
-        add("smoothscroll", "Défilement animé", None, self.toggle_smooth_scroll, checkable=True)
+        add("back", tr("Précédent"), "Alt+Left", lambda: V().back(), "back")
+        add("forward", tr("Suivant"), "Alt+Right", lambda: V().forward(), "forward")
+        add("up", tr("Dossier parent"), ["Alt+Up", "Backspace"], lambda: V().up(), "up")
+        add("home", tr("Dossier personnel"), "Alt+Home", lambda: V().navigate(HOME), "home")
+        add("address", tr("Modifier le chemin"), ["Ctrl+L", "Alt+D"], lambda: V().pathbar.start_edit(), "rename")
+        add("filter", tr("Filtrer le dossier"), "Ctrl+F", lambda: V().filter.setFocus(), "search")
+        add("refresh", tr("Actualiser"), "F5", lambda: V().refresh(), "refresh")
+        add("open", tr("Ouvrir"), None, lambda: V().open_selected(), "open")
+        add("opentab", tr("Ouvrir dans un nouvel onglet"), None, self.open_in_tab, "tab")
+        add("openwith", tr("Ouvrir avec…"), None, self.open_with, "open")
+        add("rename", tr("Renommer"), "F2", self.rename, "rename")
+        add("batch", tr("Renommage par lot…"), "Ctrl+Shift+R", self.batch_rename, "batch")
+        add("copy", tr("Copier"), "Ctrl+C", lambda: self.clip_set(False), "copy")
+        add("cut", tr("Couper"), "Ctrl+X", lambda: self.clip_set(True), "cut")
+        add("paste", tr("Coller"), "Ctrl+V", self.paste, "paste")
+        add("dup", tr("Dupliquer"), "Ctrl+Shift+D", self.duplicate, "copy")
+        add("copyto", tr("Copier vers l'autre panneau"), "F7", lambda: self.to_other(False), "copy")
+        add("moveto", tr("Déplacer vers l'autre panneau"), "F8", lambda: self.to_other(True), "forward")
+        add("copypath", tr("Copier le chemin"), "Ctrl+Shift+C", self.copy_path, "link")
+        add("trash", tr("Mettre à la corbeille"), "Delete", self.trash, "trash")
+        add("delete", tr("Supprimer définitivement"), "Shift+Delete", self.delete_perm, "trash")
+        add("newfolder", tr("Nouveau dossier"), "Ctrl+Shift+N", self.new_folder, "folder-plus")
+        add("newfile", tr("Nouveau fichier"), "Ctrl+Alt+N", self.new_file, "file-plus")
+        add("selectall", tr("Tout sélectionner"), "Ctrl+A", lambda: V().view().selectAll(), "check")
+        add("hidden", tr("Afficher les fichiers cachés"), "Ctrl+H", self.toggle_hidden, "eye", checkable=True)
+        add("previews", tr("Afficher les aperçus"), "F12", self.toggle_previews, "image", checkable=True)
+        add("details", tr("Affichage détails"), "Ctrl+1", lambda: self.set_mode(0), "list", checkable=True)
+        add("icons", tr("Affichage vignettes"), "Ctrl+2", lambda: self.set_mode(3), "grid", checkable=True)
+        add("zoomin", tr("Agrandir l'affichage"), "Ctrl+=", lambda: V().step_level(1))
+        add("zoomout", tr("Réduire l'affichage"), "Ctrl+-", lambda: V().step_level(-1))
+        add("bookmark", tr("Ajouter / retirer des favoris"), "Ctrl+D", lambda: self.toggle_bookmark(V().current), "bookmark")
+        add("terminal", tr("Ouvrir un terminal ici"), "Ctrl+Alt+T", self.terminal, "terminal")
+        add("props", tr("Propriétés"), "Alt+Return", self.properties, "info")
+        add("reindex", tr("Reconstruire l'index « Aller à »"), None, self.reindex, "refresh")
+        add("theme", tr("Basculer thème clair / sombre"), None, self.toggle_theme, "theme")
+        add("nativeframe", tr("Utiliser la barre de titre du système"), None, self.toggle_native_frame, checkable=True)
+        add("gpurender", tr("Rendu par la carte graphique (expérimental)"), None, self.toggle_gpu, checkable=True)
+        add("scrolldebug", tr("Diagnostic du défilement"), "Ctrl+Shift+F12", self.toggle_scroll_debug, checkable=True)
+        add("smoothscroll", tr("Défilement animé"), None, self.toggle_smooth_scroll, checkable=True)
         self._scroll_groups = {}
-        for key, choices in (("scrollSpeed", (("slow", "Vitesse : lente"), ("normal", "Vitesse : normale"),
-                                              ("fast", "Vitesse : rapide"))),
-                             ("scrollAnim", (("short", "Animation : courte"), ("normal", "Animation : normale"),
-                                             ("long", "Animation : longue (moins de flou)")))):
+        for key, choices in (("scrollSpeed", (("slow", tr("Vitesse : lente")), ("normal", tr("Vitesse : normale")),
+                                              ("fast", tr("Vitesse : rapide")))),
+                             ("scrollAnim", (("short", tr("Animation : courte")), ("normal", tr("Animation : normale")),
+                                             ("long", tr("Animation : longue (moins de flou)"))))):
             grp = QActionGroup(self)
             grp.setExclusive(True)
             for val, label in choices:
@@ -529,12 +530,12 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
                           checkable=True)
                 grp.addAction(act)
             self._scroll_groups[key] = grp
-        add("install", "Installer / intégrer au système…", None, lambda: self.offer_install(force=True), "download")
-        add("uninstall", "Désinstaller Kestrel", None, self.do_uninstall, "trash")
-        add("shortcuts", "Raccourcis clavier…", None, self.edit_shortcuts, "keyboard")
-        add("options", "Options…", "Ctrl+,", self.show_options, "settings")
-        add("about", "À propos de Kestrel", None, self.about, "info")
-        add("quit", "Quitter", "Ctrl+Q", self.close, "power")
+        add("install", tr("Installer / intégrer au système…"), None, lambda: self.offer_install(force=True), "download")
+        add("uninstall", tr("Désinstaller Kestrel"), None, self.do_uninstall, "trash")
+        add("shortcuts", tr("Raccourcis clavier…"), None, self.edit_shortcuts, "keyboard")
+        add("options", tr("Options…"), "Ctrl+,", self.show_options, "settings")
+        add("about", tr("À propos de Kestrel"), None, self.about, "info")
+        add("quit", tr("Quitter"), "Ctrl+Q", self.close, "power")
         shortcuts.apply(self.acts, self.default_shortcuts, self.settings)
         self.acts["hidden"].setChecked(self.settings.value("showHidden", False, bool))
         look.PREVIEWS["on"] = self.settings.value("previews", True, bool)
@@ -713,10 +714,10 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         """Add or remove a folder from bookmarks."""
         if path in self.bookmarks:
             self.bookmarks.remove(path)
-            self.toast(f"Retiré des favoris : {pretty_path(path)}")
+            self.toast(tr("Retiré des favoris : {path}", path=pretty_path(path)))
         else:
             self.bookmarks.append(path)
-            self.toast(f"Ajouté aux favoris : {pretty_path(path)}")
+            self.toast(tr("Ajouté aux favoris : {path}", path=pretty_path(path)))
         self.settings.setValue("bookmarks", self.bookmarks)
         for p in self.panes:
             for v in p.views():
@@ -755,7 +756,7 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
             for v in p.views():
                 v.tree.clear_row_cache()
                 v.stack.currentWidget().viewport().update()
-        self.toast("Aperçus affichés" if on else "Aperçus masqués")
+        self.toast(tr("Aperçus affichés") if on else tr("Aperçus masqués"))
 
     def toggle_hidden(self, on):
         """Show or hide hidden files in all views."""
@@ -772,7 +773,7 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         """Rebuild the "Go to" file index."""
         self.index.ready = False
         self.index.start()
-        self.toast("Reconstruction de l'index…")
+        self.toast(tr("Reconstruction de l'index…"))
 
     def toggle_theme(self):
         """Switch between the light and dark theme, at once."""
@@ -798,8 +799,8 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         """Toggle scroll diagnostics shown as toasts."""
         look.SCROLL_DEBUG["on"] = on
         look.SCROLL_DEBUG["hook"] = (lambda msg: self.view().toast(msg, 15000)) if on else None
-        self.toast("Diagnostic activé : faites défiler avec la molette ou changez d'affichage" if on
-                   else "Diagnostic du défilement désactivé")
+        self.toast(tr("Diagnostic activé : faites défiler avec la molette ou changez d'affichage") if on
+                   else tr("Diagnostic du défilement désactivé"))
 
     def toggle_smooth_scroll(self, on):
         """Toggle animated scrolling."""
@@ -818,15 +819,17 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
     def toggle_gpu(self, on):
         """Toggle GPU rendering (applied on next start)."""
         self.settings.setValue("gpuRender", on)
-        QMessageBox.information(self, APP_NAME, "Le rendu par la carte graphique sera "
-                                f"{'activé' if on else 'désactivé'} au prochain démarrage de Kestrel.\n\n"
-                                "S'il pose problème, désactivez-le ici ou lancez Kestrel avec la variable "
-                                "QT_WIDGETS_RHI=0.")
+        QMessageBox.information(self, APP_NAME, tr(
+            "Le rendu par la carte graphique sera activé au prochain démarrage de Kestrel.\n\n"
+            "S'il pose problème, désactivez-le ici ou lancez Kestrel avec la variable QT_WIDGETS_RHI=0.")
+            if on else tr(
+            "Le rendu par la carte graphique sera désactivé au prochain démarrage de Kestrel.\n\n"
+            "S'il pose problème, désactivez-le ici ou lancez Kestrel avec la variable QT_WIDGETS_RHI=0."))
 
     def toggle_native_frame(self, on):
         """Toggle the system title bar (applied on next start)."""
         self.settings.setValue("nativeFrame", on)
-        QMessageBox.information(self, APP_NAME, "Le changement sera appliqué au prochain démarrage de Kestrel.")
+        QMessageBox.information(self, APP_NAME, tr("Le changement sera appliqué au prochain démarrage de Kestrel."))
 
     def offer_install(self, force: bool = False):
         """Offer to install Kestrel into the system (AppImage)."""
@@ -839,18 +842,18 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         try:
             where = install(dlg.default.isChecked())
         except OSError as e:
-            QMessageBox.critical(self, APP_NAME, f"Installation impossible :\n{e}")
+            QMessageBox.critical(self, APP_NAME, tr("Installation impossible :\n{error}", error=e))
             return
         self.settings.setValue("noInstallPrompt", True)
-        QMessageBox.information(self, APP_NAME, f"Kestrel est installé.\n\n{pretty_path(where)}\n\n"
-                                "Vous le trouverez dans le menu des applications.")
+        QMessageBox.information(self, APP_NAME, tr("Kestrel est installé.\n\n{path}\n\n"
+                                   "Vous le trouverez dans le menu des applications.", path=pretty_path(where)))
 
     def do_uninstall(self):
         """Uninstall Kestrel after confirmation (settings are kept)."""
-        if QMessageBox.question(self, APP_NAME, "Retirer Kestrel du menu des applications et supprimer la copie "
-                                "installée ?\n(Vos réglages sont conservés.)") == QMessageBox.Yes:
+        if QMessageBox.question(self, APP_NAME, tr("Retirer Kestrel du menu des applications et supprimer la copie "
+                                "installée ?\n(Vos réglages sont conservés.)")) == QMessageBox.Yes:
             uninstall()
-            QMessageBox.information(self, APP_NAME, "Kestrel a été désinstallé.")
+            QMessageBox.information(self, APP_NAME, tr("Kestrel a été désinstallé."))
 
     def about(self):
         """Show the About box with display and rendering information."""
@@ -858,25 +861,26 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         scr = h.screen() if h is not None else None
         plat = QApplication.platformName()
         hz = f"{scr.refreshRate():.0f} Hz" if scr is not None else "?"
-        rhi = "carte graphique" if os.environ.get("QT_WIDGETS_RHI") == "1" else "processeur"
-        sys_line = (f"<p><small>Affichage : {'Wayland' if plat.startswith('wayland') else ('X11' if plat == 'xcb' else plat)}"
-                    f" · écran de la fenêtre : {scr.name() if scr else '?'} à {hz} · rendu : {rhi}</small></p>")
+        rhi = tr("carte graphique") if os.environ.get("QT_WIDGETS_RHI") == "1" else tr("processeur")
+        display = "Wayland" if plat.startswith("wayland") else ("X11" if plat == "xcb" else plat)
+        sys_line = tr("<p><small>Affichage : {display} · écran de la fenêtre : {screen} à {hz} · rendu : {render}"
+                      "</small></p>", display=display, screen=scr.name() if scr else "?", hz=hz, render=rhi)
         QMessageBox.about(self, APP_NAME,
                           f"<h3>{APP_NAME} {APP_VERSION}</h3>" + sys_line +
-                          "<p>Explorateur de fichiers rapide pour Linux, inspiré de l'ergonomie de File Pilot.</p>"
-                          "<p>" + " · ".join(f"<b>{shortcut_text(self.acts[k])}</b> {lbl}" for k, lbl in (
-                              ("goto", "Aller à"), ("palette", "palette"), ("split", "vue scindée"),
-                              ("preview", "inspecteur"), ("sidebar", "barre latérale"),
-                              ("batch", "renommage par lot"), ("options", "options"))
+                          tr("<p>Explorateur de fichiers rapide pour Linux, inspiré de l'ergonomie de File Pilot.</p>")
+                          + "<p>" + " · ".join(f"<b>{shortcut_text(self.acts[k])}</b> {lbl}" for k, lbl in (
+                              ("goto", tr("Aller à")), ("palette", tr("palette")), ("split", tr("vue scindée")),
+                              ("preview", tr("inspecteur")), ("sidebar", tr("barre latérale")),
+                              ("batch", tr("renommage par lot")), ("options", tr("options")))
                               if shortcut_text(self.acts[k]))
-                          + " · <b>Ctrl+molette</b> taille des vignettes · tapez pour filtrer.</p>")
+                          + tr(" · <b>Ctrl+molette</b> taille des vignettes · tapez pour filtrer.</p>"))
 
     def closeEvent(self, ev):
         """Save the session (tabs, panels, bookmarks, recents, geometry) on close. A file
         operation still running is cancelled first, if the user agrees (else the window stays)."""
         if self._workers:
-            r = QMessageBox.question(self, APP_NAME, "Une opération sur des fichiers est en cours.\n\n"
-                                     "L'annuler et quitter ?", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            r = QMessageBox.question(self, APP_NAME, tr("Une opération sur des fichiers est en cours.\n\n"
+                                        "L'annuler et quitter ?"), QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if r != QMessageBox.Yes:
                 ev.ignore()
                 return
@@ -922,21 +926,21 @@ def apply_theme(app: QApplication, dark: bool):
 def main():
     """Entry point: handle command-line options, set up Qt and show the main window."""
     if "--install" in sys.argv or "--install-default" in sys.argv:
-        print("Installé :", install("--install-default" in sys.argv))
+        print(tr("Installé :"), install("--install-default" in sys.argv))
         return
     if "--uninstall" in sys.argv:
         uninstall()
-        print("Kestrel désinstallé.")
+        print(tr("Kestrel désinstallé."))
         return
     if "--version" in sys.argv:
         print(APP_NAME, APP_VERSION)
         return
     if "--help" in sys.argv or "-h" in sys.argv:
-        print(f"{APP_NAME} {APP_VERSION} — explorateur de fichiers\n\n"
-              "Usage : kestrel [DOSSIER…]\n"
-              "  --install          installer dans ~/.local (menu des applications + commande kestrel)\n"
-              "  --install-default  idem, et définir Kestrel comme explorateur par défaut\n"
-              "  --uninstall        désinstaller\n  --version")
+        print(tr("{app} {version} — explorateur de fichiers\n\n"
+                 "Usage : kestrel [DOSSIER…]\n"
+                 "  --install          installer dans ~/.local (menu des applications + commande kestrel)\n"
+                 "  --install-default  idem, et définir Kestrel comme explorateur par défaut\n"
+                 "  --uninstall        désinstaller\n  --version", app=APP_NAME, version=APP_VERSION))
         return
     # les tâches de fond (index, tailles, recherche) rendent la main plus souvent à l'interface
     sys.setswitchinterval(0.0005)
@@ -954,10 +958,11 @@ def main():
     icon_path = os.path.join(os.path.dirname(__file__), "kestrel.png")
     if os.path.exists(icon_path):
         app.setWindowIcon(QIcon(icon_path))
-    tr = QTranslator(app)
-    tdir = QLibraryInfo.path(QLibraryInfo.TranslationsPath)
-    if tr.load(QLocale(), "qtbase", "_", tdir) or tr.load("qtbase_fr", tdir):
-        app.installTranslator(tr)
+    if i18n.LANG == "fr":   # Qt's own texts (standard buttons, dialogs); English is Qt's default
+        qt_tr = QTranslator(app)
+        tdir = QLibraryInfo.path(QLibraryInfo.TranslationsPath)
+        if qt_tr.load(QLocale(), "qtbase", "_", tdir) or qt_tr.load("qtbase_fr", tdir):
+            app.installTranslator(qt_tr)
     settings = QSettings(APP_NAME, APP_NAME)
     apply_theme(app, settings.value("dark", True, bool))
     look.init_special_dirs()

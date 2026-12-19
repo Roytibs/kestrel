@@ -4,6 +4,16 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## Unreleased
+- English interface. Kestrel follows the system language (French when the system is in
+  French, English otherwise), or the choice in Options → General (applied at the next start).
+  Dates, sizes, counts and Qt's own texts (file types, dialog buttons) follow the language.
+- French counts read properly: "1 fichier, 4 dossiers" instead of "fichier(s)", "1 élément
+  copié" instead of "élément(s) copié(s)".
+- Tests: tests/test_i18n.py checks in the source that every text is translated, with the same
+  placeholders; tests/test_english.py runs the English interface and looks for French left.
+  The other suites force French, so they pass whatever the system language.
+
 ## 1.5.21 — 2026-12-19
 
 First version published as a GitHub release, with an AppImage built from scratch

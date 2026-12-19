@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QDialogButtonBox, QHB
                                QHeaderView, QKeySequenceEdit, QLabel, QLineEdit, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from .i18n import tr
 from .look import T, ui_icon
 
 GROUP = "shortcuts"
@@ -70,17 +71,17 @@ class ShortcutsDialog(QDialog):
 
     def __init__(self, parent, acts: dict, defaults: dict, settings: QSettings):
         super().__init__(parent)
-        self.setWindowTitle("Raccourcis clavier")
+        self.setWindowTitle(tr("Raccourcis clavier"))
         self.resize(640, 620)
         self.acts, self.defaults, self.settings = acts, defaults, settings
         # one primary sequence editable; the other built-in ones are kept and listed
         self.keys = sorted(acts, key=lambda k: acts[k].text().replace("&", "").lower())
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Chercher une action ou un raccourci…")
+        self.search.setPlaceholderText(tr("Chercher une action ou un raccourci…"))
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self._filter)
         self.table = QTableWidget(len(self.keys), 3)
-        self.table.setHorizontalHeaderLabels(["Action", "Raccourci", "Aussi"])
+        self.table.setHorizontalHeaderLabels([tr("Action"), tr("Raccourci"), tr("Aussi")])
         self.table.verticalHeader().hide()
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
         self.table.setFocusPolicy(Qt.NoFocus)
@@ -102,7 +103,7 @@ class ShortcutsDialog(QDialog):
             ed.setClearButtonEnabled(True)
             line = ed.findChild(QLineEdit)
             if line is not None:
-                line.setPlaceholderText("Aucun")   # Qt's own text is English
+                line.setPlaceholderText(tr("Aucun"))   # Qt's own text is English
             ed.keySequenceChanged.connect(self._check)
             self.edits[key] = ed
             self.extra[key] = list(seqs[1:])
@@ -110,17 +111,17 @@ class ShortcutsDialog(QDialog):
             more = QTableWidgetItem(", ".join(s.toString(QKeySequence.NativeText) for s in seqs[1:]))
             more.setForeground(QColor(T["dim"]))
             if seqs[1:]:
-                more.setToolTip("Cliquer pour retirer ces raccourcis")
+                more.setToolTip(tr("Cliquer pour retirer ces raccourcis"))
             self.table.setItem(r, 2, more)
         self.table.cellClicked.connect(self._drop_extra)
         self.status = QLabel()
         self.status.setWordWrap(True)
-        reset = QPushButton(ui_icon("refresh"), "Valeurs par défaut")
-        reset.setToolTip("Remettre tous les raccourcis d'origine")
+        reset = QPushButton(ui_icon("refresh"), tr("Valeurs par défaut"))
+        reset.setToolTip(tr("Remettre tous les raccourcis d'origine"))
         reset.clicked.connect(self._reset)
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Save).setText("Enregistrer")
-        bb.button(QDialogButtonBox.Cancel).setText("Annuler")
+        bb.button(QDialogButtonBox.Save).setText(tr("Enregistrer"))
+        bb.button(QDialogButtonBox.Cancel).setText(tr("Annuler"))
         self.ok = bb.button(QDialogButtonBox.Save)
         bb.accepted.connect(self._save)
         bb.rejected.connect(self.reject)
@@ -153,11 +154,12 @@ class ShortcutsDialog(QDialog):
             it.setForeground(QColor("#e5534b") if key in bad else self.table.palette().text().color())
         if clash:
             t, keys = next(iter(clash.items()))
-            names = " et ".join(f"« {self.acts[k].text().replace('&', '')} »" for k in keys)
-            self.status.setText(f"{QKeySequence(t).toString(QKeySequence.NativeText)} est donné à {names}.")
+            names = tr(" et ").join(tr("« {action} »", action=self.acts[k].text().replace("&", "")) for k in keys)
+            self.status.setText(tr("{shortcut} est donné à {actions}.",
+                                   shortcut=QKeySequence(t).toString(QKeySequence.NativeText), actions=names))
             self.status.setStyleSheet("color: #e5534b")
         else:
-            self.status.setText("Cliquez sur un raccourci puis appuyez sur les nouvelles touches.")
+            self.status.setText(tr("Cliquez sur un raccourci puis appuyez sur les nouvelles touches."))
             self.status.setStyleSheet(f"color: {T['dim']}")
         self.ok.setEnabled(not clash)
 

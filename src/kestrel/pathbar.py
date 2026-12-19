@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QCompleter, QFileSystemModel, QHBoxLayout, QLineE
                                QStackedWidget, QToolButton, QWidget)
 
 from .core import HOME, natural_key
+from .i18n import tr
 from .look import T, icon_for, ui_icon
 
 
@@ -48,11 +49,11 @@ class PathBar(QStackedWidget):
     def segments(self, path: str):
         """Split a path into (label, path) crumbs, rooted at home or at the computer root."""
         if path == HOME or path.startswith(HOME + "/"):
-            segs = [(os.path.basename(HOME) or "Dossier personnel", HOME)]
+            segs = [(os.path.basename(HOME) or tr("Dossier personnel"), HOME)]
             rest = path[len(HOME):].strip("/")
             base = HOME
         else:
-            segs = [("Ordinateur", "/")]
+            segs = [(tr("Ordinateur"), "/")]
             rest = path.strip("/")
             base = ""
         for part in [p for p in rest.split("/") if p]:
@@ -123,7 +124,7 @@ class PathBar(QStackedWidget):
             a = menu.addAction(icon_for(e.path, True), e.name)
             a.triggered.connect(lambda _=False, p=e.path: self.navigateRequested.emit(p))
         if not dirs:
-            menu.addAction("(aucun sous-dossier)").setEnabled(False)
+            menu.addAction(tr("(aucun sous-dossier)")).setEnabled(False)
 
     def resizeEvent(self, ev):
         """Refit the crumbs to the new width."""

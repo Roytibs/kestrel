@@ -1,5 +1,6 @@
 """Test fumée de Kestrel en mode hors écran."""
 import os, sys, shutil, tempfile, time, faulthandler
+os.environ.setdefault("KESTREL_LANG", "fr")   # the checks read French texts
 faulthandler.dump_traceback_later(280, exit=True)
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 tmp = tempfile.mkdtemp()
@@ -261,7 +262,7 @@ print("propriétés : renommé =", os.path.exists(nf), "mode =", oct(mode))
 assert os.path.exists(nf) and mode & 0o007 == 0 and mode & 0o100
 dd = PropertiesDialog(w, [os.path.join(tmp, "Documents")]); pump(0.8)
 print("dossier :", dd.content_lbl.text(), "|", dd.size_lbl.text()); dd.close()
-assert "fichier(s), " in dd.content_lbl.text()
+assert "fichiers, " in dd.content_lbl.text()
 # ===== associations (mimeapps.list) avec alias video/matroska ⇄ video/x-matroska
 from kestrel import properties as P
 appdir = os.path.join(tmp, ".local/share/applications"); os.makedirs(appdir, exist_ok=True)

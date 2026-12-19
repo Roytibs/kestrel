@@ -1,6 +1,7 @@
 """Customisable keyboard shortcuts: the editor dialog, conflicts, storage and reset.
 Run: QT_QPA_PLATFORM=offscreen python3 tests/test_shortcuts.py"""
 import os, sys, tempfile, time
+os.environ.setdefault("KESTREL_LANG", "fr")   # the checks read French texts
 tmp = tempfile.mkdtemp()
 os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache", KESTREL_INDEX_ROOTS=tmp)
 os.makedirs(os.path.join(tmp, "A"))

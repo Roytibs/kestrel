@@ -11,6 +11,7 @@ from PySide6.QtCore import QItemSelectionModel, Qt, Slot
 from PySide6.QtGui import QColor
 
 from .core import content_search, human_size
+from .i18n import LANG, date_strftime, tr, tr_n
 from .look import T, icon_for
 from .views import LINE_ROLE, ResultItem
 
@@ -39,7 +40,7 @@ class FolderSearchMixin:
     def _content_mode_changed(self):
         on = self.b_content.isChecked()
         self.results.setColumnHidden(4, not on)
-        self.filter.setPlaceholderText("Texte à chercher dans les fichiers…" if on else "")
+        self.filter.setPlaceholderText(tr("Texte à chercher dans les fichiers…") if on else "")
         if not on:
             self._update_counts()
 
@@ -95,11 +96,11 @@ class FolderSearchMixin:
         self._show_results(True)
         show_hidden = self.settings.value("showHidden", False, bool)
         if self.b_content.isChecked():
-            self.toast("Recherche dans le contenu des fichiers…", 60000, search=True)
+            self.toast(tr("Recherche dans le contenu des fichiers…"), 60000, search=True)
             target, args = content_search, (token, self.current, query, show_hidden,
                                             lambda: token != self._search_token, self._bridge.found.emit)
         else:
-            self.toast("Recherche dans les sous-dossiers…", 60000, search=True)
+            self.toast(tr("Recherche dans les sous-dossiers…"), 60000, search=True)
             target, args = self._search_worker, (token, self.current, query.split(), show_hidden)
         threading.Thread(target=target, args=args, daemon=True).start()
 
@@ -145,22 +146,22 @@ class FolderSearchMixin:
         for p, is_dir, size, mtime, *rest in batch:
             hits = rest[0] if rest else []
             rel = os.path.relpath(os.path.dirname(p), self.current)
-            summary = f"{len(hits)} ligne{'s' if len(hits) > 1 else ''}" if hits else ""
+            summary = tr_n(len(hits), "{n} ligne", "{n} lignes") if hits else ""
             it = ResultItem([os.path.basename(p), "" if rel == "." else rel,
                                   "" if is_dir else human_size(size),
-                                  _dt.datetime.fromtimestamp(mtime).strftime("%d/%m/%Y %H:%M") if mtime else "",
+                                  _dt.datetime.fromtimestamp(mtime).strftime(date_strftime()) if mtime else "",
                                   summary])
             if hits:
                 self._found_lines += len(hits)
-                it.setToolTip(4, f"Ligne {hits[0][0]} : {hits[0][1]}" if len(hits) == 1
-                              else f"{len(hits)} lignes contiennent ce texte")
+                it.setToolTip(4, tr("Ligne {n} : {line}", n=hits[0][0], line=hits[0][1]) if len(hits) == 1
+                              else tr("{n} lignes contiennent ce texte", n=len(hits)))
                 it.setTextAlignment(4, int(Qt.AlignRight | Qt.AlignVCenter))
                 it.setForeground(4, QColor(T["dim"]))
                 for n, text in hits:
                     child = ResultItem([text])
                     child.setData(0, Qt.UserRole, p)
                     child.setData(0, LINE_ROLE, n)
-                    child.setToolTip(0, f"Ligne {n} : {text}")
+                    child.setToolTip(0, tr("Ligne {n} : {line}", n=n, line=text))
                     it.addChild(child)
                     child.setFirstColumnSpanned(True)
             it.setIcon(0, icon_for(p, is_dir))
@@ -183,9 +184,14 @@ class FolderSearchMixin:
             self.results.setCurrentItem(self.results.topLevelItem(0), 0, QItemSelectionModel.NoUpdate)
         if done and self.b_content.isChecked():
             k = self._found_lines
-            self.toast(f"{n} fichier{'s' if n > 1 else ''} contien{'nent' if n > 1 else 't'} ce texte"
-                       + (f" ({k} ligne{'s' if k > 1 else ''})" if n else ""), 6000, search=True)
+            if n:
+                msg = tr_n(n, "{n} fichier contient ce texte ({lines})", "{n} fichiers contiennent ce texte ({lines})",
+                           lines=tr_n(k, "{n} ligne", "{n} lignes"))
+            else:
+                msg = tr_n(n, "{n} fichier contient ce texte", "{n} fichiers contiennent ce texte")
+            self.toast(msg, 6000, search=True)
         elif done:
-            self.toast(f"{n} résultat{'s' if n > 1 else ''} dans les sous-dossiers ({scanned:,} éléments parcourus)"
-                       .replace(",", " "), 6000, search=True)
+            self.toast(tr_n(n, "{n} résultat dans les sous-dossiers ({scanned} éléments parcourus)",
+                            "{n} résultats dans les sous-dossiers ({scanned} éléments parcourus)",
+                            scanned=f"{scanned:,}".replace(",", " " if LANG == "fr" else ",")), 6000, search=True)
         self._sel_changed()

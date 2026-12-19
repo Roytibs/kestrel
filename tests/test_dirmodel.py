@@ -5,6 +5,7 @@ load, and the current folder being deleted.
 Run headless:  QT_QPA_PLATFORM=offscreen python3 tests/test_dirmodel.py
 """
 import os, sys, tempfile
+os.environ.setdefault("KESTREL_LANG", "fr")   # the checks read French texts
 src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
 tmp = tempfile.mkdtemp()
 os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache",

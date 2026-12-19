@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QHe
                                QToolButton, QTreeWidget, QVBoxLayout, QWidget)
 
 from .core import APP_NAME, HOME, human_size, pretty_path
+from .i18n import tr, tr_n
 from .dirmodel import DirModel
 from .folderproxy import FolderProxy
 from .foldersearch import FolderSearchMixin
@@ -91,20 +92,20 @@ class FolderView(FolderSearchMixin, QWidget):
         tl = QHBoxLayout(tb)
         tl.setContentsMargins(8, 0, 6, 0)
         tl.setSpacing(2)
-        self.b_back = tool_button("back", "Précédent", self.back, action="back")
-        self.b_fwd = tool_button("forward", "Suivant", self.forward, action="forward")
-        self.b_up = tool_button("up", "Dossier parent (Retour arrière)", self.up)
-        self.b_hist = tool_button("chev-down", "Historique", size=16)
+        self.b_back = tool_button("back", tr("Précédent"), self.back, action="back")
+        self.b_fwd = tool_button("forward", tr("Suivant"), self.forward, action="forward")
+        self.b_up = tool_button("up", tr("Dossier parent (Retour arrière)"), self.up)
+        self.b_hist = tool_button("chev-down", tr("Historique"), size=16)
         self.b_hist.setPopupMode(QToolButton.InstantPopup)
         hm = QMenu(self.b_hist)
         hm.aboutToShow.connect(lambda: self._fill_history(hm))
         self.b_hist.setMenu(hm)
-        self.b_lock = tool_button("lock-open", "Verrouiller l'onglet", lambda: self.set_locked(not self.locked))
-        self.b_book = tool_button("bookmark", "Ajouter aux favoris",
+        self.b_lock = tool_button("lock-open", tr("Verrouiller l'onglet"), lambda: self.set_locked(not self.locked))
+        self.b_book = tool_button("bookmark", tr("Ajouter aux favoris"),
                                   lambda: self.bookmarkRequested.emit(self.current))
         self.pathbar = PathBar()
         self.pathbar.navigateRequested.connect(self._path_requested)
-        self.b_more = tool_button("more", "Menu")
+        self.b_more = tool_button("more", tr("Menu"))
         self.b_more.clicked.connect(lambda: self.menuRequested.emit(self.b_more))
         for w in (self.b_back, self.b_fwd, self.b_up, self.b_hist):
             tl.addWidget(w)
@@ -201,7 +202,7 @@ class FolderView(FolderSearchMixin, QWidget):
         self.results = QTreeWidget(self)
         self.results.setHeader(SepHeader(self.results))
         self.results.setObjectName("results")
-        self.results.setHeaderLabels(["Nom", "Dossier", "Taille", "Modifié le", "Lignes"])
+        self.results.setHeaderLabels([tr("Nom"), tr("Dossier"), tr("Taille"), tr("Modifié le"), tr("Lignes")])
         self.results.setRootIsDecorated(False)
         self.results.setUniformRowHeights(True)
         self.results.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -263,18 +264,18 @@ class FolderView(FolderSearchMixin, QWidget):
         bl.setSpacing(4)
         self.filter = QLineEdit()
         self.filter.setObjectName("bottomFilter")
-        self.filter.setPlaceholderText("Filtrer…")
+        self.filter.setPlaceholderText(tr("Filtrer…"))
         self.filter.setClearButtonEnabled(True)
         self.filter.addAction(ui_icon("search", T["dim"]), QLineEdit.LeadingPosition)
         self.filter.setMaximumWidth(320)
         self.filter.setMinimumWidth(120)
         self.filter.textChanged.connect(self._filter_changed)
         self.filter.installEventFilter(self)
-        self.b_rec = tool_button("subfolders", "Filtrer aussi dans les sous-dossiers", size=16)
+        self.b_rec = tool_button("subfolders", tr("Filtrer aussi dans les sous-dossiers"), size=16)
         self.b_rec.setCheckable(True)
         self.b_rec.setObjectName("barToggle")
         self.b_rec.toggled.connect(self._rec_toggled)
-        self.b_content = tool_button("text-search", "Chercher dans le contenu des fichiers", size=16)
+        self.b_content = tool_button("text-search", tr("Chercher dans le contenu des fichiers"), size=16)
         self.b_content.setCheckable(True)
         self.b_content.setObjectName("barToggle")
         self.b_content.toggled.connect(self._content_toggled)
@@ -297,15 +298,15 @@ class FolderView(FolderSearchMixin, QWidget):
             b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
             b.setToolTip(tip)
             return b
-        self.b_dirs = toggle("folder", "Dossiers visibles — cliquer pour les masquer")
+        self.b_dirs = toggle("folder", tr("Dossiers visibles — cliquer pour les masquer"))
         self.b_dirs.clicked.connect(self._toggle_dirs)
-        self.b_files = toggle("file", "Fichiers")
+        self.b_files = toggle("file", tr("Fichiers"))
         self.b_files.clicked.connect(lambda: self.view().selectAll())
         self.b_mixed = toggle("list", "")
         self.b_mixed.clicked.connect(self._toggle_mixed)
         self.b_level = QToolButton()
         self.b_level.setObjectName("pill")
-        self.b_level.setToolTip("Affichage : Détails, Liste, Petites icônes, Vignettes")
+        self.b_level.setToolTip(tr("Affichage : Détails, Liste, Petites icônes, Vignettes"))
         self.b_level.clicked.connect(self._level_popup)
         bl.addWidget(self.filter, 1)
         bl.addWidget(self.b_rec)
@@ -432,7 +433,7 @@ class FolderView(FolderSearchMixin, QWidget):
         self.b_level.setIcon(ui_icon(icon))
         self.b_level.setIconSize(QSize(14, 14))
         self.b_level.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.b_level.setText(f"{self.level} %")
+        self.b_level.setText(tr("{pct} %", pct=self.level))
         if save:
             self.settings.setValue("viewLevel", self.level)
 
@@ -475,7 +476,7 @@ class FolderView(FolderSearchMixin, QWidget):
         elif not self.model.expand(src):
             e = self.model.entry(src)
             if e is not None and e.is_dir:
-                self.toast("Impossible d'ouvrir ce dossier")
+                self.toast(tr("Impossible d'ouvrir ce dossier"))
 
     MODE_LEVEL = (0, 10, 20, 65)   # default level of each mode, numbered as mode_of() does
 
@@ -499,9 +500,9 @@ class FolderView(FolderSearchMixin, QWidget):
         self.proxy.hide_dirs = not self.proxy.hide_dirs
         self.proxy._update_identity()
         self.proxy.invalidateFilter()
-        self.b_dirs.setToolTip("Dossiers masqués — cliquer pour les afficher" if self.proxy.hide_dirs
-                               else "Dossiers visibles — cliquer pour les masquer")
-        self.toast("Dossiers masqués" if self.proxy.hide_dirs else "Dossiers visibles")
+        self.b_dirs.setToolTip(tr("Dossiers masqués — cliquer pour les afficher") if self.proxy.hide_dirs
+                               else tr("Dossiers visibles — cliquer pour les masquer"))
+        self.toast(tr("Dossiers masqués") if self.proxy.hide_dirs else tr("Dossiers visibles"))
         self._update_counts()
 
     def _toggle_mixed(self):
@@ -511,13 +512,13 @@ class FolderView(FolderSearchMixin, QWidget):
         self.proxy.invalidate()
         self.proxy.sort(self.tree.header().sortIndicatorSection(), self.tree.header().sortIndicatorOrder())
         self._sync_mixed_button()
-        self.toast("Fichiers et dossiers mélangés" if self.proxy.mixed else "Dossiers d'abord, puis fichiers")
+        self.toast(tr("Fichiers et dossiers mélangés") if self.proxy.mixed else tr("Dossiers d'abord, puis fichiers"))
 
     def _sync_mixed_button(self):
         """Update the mixed-sort button's icon and tooltip."""
         self.b_mixed.setIcon(ui_icon("file" if self.proxy.mixed else "places", T["dim"]))
-        self.b_mixed.setToolTip("Fichiers et dossiers mélangés — cliquer pour les dossiers d'abord" if self.proxy.mixed
-                                else "Dossiers d'abord — cliquer pour mélanger")
+        self.b_mixed.setToolTip(tr("Fichiers et dossiers mélangés — cliquer pour les dossiers d'abord") if self.proxy.mixed
+                                else tr("Dossiers d'abord — cliquer pour mélanger"))
 
     def apply_hidden(self, show: bool):
         """Show or hide hidden files in the model."""
@@ -529,20 +530,20 @@ class FolderView(FolderSearchMixin, QWidget):
     def title(self) -> str:
         """Return the tab title for the current folder."""
         if self.current == HOME:
-            return os.path.basename(HOME) or "Dossier personnel"
-        return os.path.basename(self.current.rstrip("/")) or "Ordinateur"
+            return os.path.basename(HOME) or tr("Dossier personnel")
+        return os.path.basename(self.current.rstrip("/")) or tr("Ordinateur")
 
     def set_bookmarked(self, on: bool):
         """Update the bookmark button for the current folder's state."""
         self.b_book.setIcon(ui_icon("bookmark-on" if on else "bookmark", T["acc"] if on else None))
-        self.b_book.setToolTip("Retirer des favoris" if on else "Ajouter aux favoris")
+        self.b_book.setToolTip(tr("Retirer des favoris") if on else tr("Ajouter aux favoris"))
 
     def set_locked(self, on: bool):
         """Lock or unlock the tab (a locked tab opens folders in new tabs)."""
         self.locked = on
         self.b_lock.setIcon(ui_icon("lock" if on else "lock-open", T["acc"] if on else None))
-        self.b_lock.setToolTip("Onglet verrouillé : les dossiers s'ouvrent dans un nouvel onglet — cliquer pour "
-                               "déverrouiller" if on else "Verrouiller l'onglet")
+        self.b_lock.setToolTip(tr("Onglet verrouillé : les dossiers s'ouvrent dans un nouvel onglet — cliquer pour "
+                                  "déverrouiller") if on else tr("Verrouiller l'onglet"))
         self.lockChanged.emit(on)
 
     def toast(self, msg: str, ms: int = 3000, search: bool = False):
@@ -622,10 +623,10 @@ class FolderView(FolderSearchMixin, QWidget):
             self.openFocusedRequested.emit(path)
             return
         if not os.path.isdir(path):
-            QMessageBox.warning(self, APP_NAME, f"Dossier introuvable :\n{path}")
+            QMessageBox.warning(self, APP_NAME, tr("Dossier introuvable :\n{path}", path=path))
             return
         if not os.access(path, os.R_OK | os.X_OK):
-            QMessageBox.warning(self, APP_NAME, f"Accès refusé :\n{path}")
+            QMessageBox.warning(self, APP_NAME, tr("Accès refusé :\n{path}", path=path))
             return
         prev = self.current
         self._remember_expanded()
@@ -782,7 +783,7 @@ class FolderView(FolderSearchMixin, QWidget):
                     dirs += 1
         self._totals = (dirs, n - dirs)
         if not self.filter.text() and not self.b_content.isChecked():
-            self.filter.setPlaceholderText(f"Filtrer {n} élément{'s' if n > 1 else ''}…")
+            self.filter.setPlaceholderText(tr_n(n, "Filtrer {n} élément…", "Filtrer {n} éléments…"))
         self._sel_changed()
 
     def _sel_changed(self):

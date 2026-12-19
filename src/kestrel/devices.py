@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QVBoxLayout)
 
 from .core import human_size, clean_env
+from .i18n import tr
 
 SYSTEM_MOUNTS = {"/", "/boot", "/boot/efi", "/efi", "/home", "/usr", "/var", "/opt", "/srv", "/nix", "/gnu",
                  "/root", "/tmp", "[SWAP]"}
@@ -71,7 +72,7 @@ class Device:
         """Return the label, or a size-based name as a fallback."""
         if self.label:
             return self.label
-        return f"Volume de {human_size(self.size)}" if self.size else os.path.basename(self.path)
+        return tr("Volume de {size}", size=human_size(self.size)) if self.size else os.path.basename(self.path)
 
     def __repr__(self):
         return f"<Device {self.path} {self.fstype} {self.label!r} {self.mountpoints} rm={self.removable}>"
@@ -87,7 +88,7 @@ def _lsblk() -> dict:
     exe = _which("lsblk")
     if not exe:
         return {}
-    cols = "NAME,KNAME,PATH,LABEL,FSTYPE,SIZE,MOUNTPOINTS,RM,HOTPLUG,TYPE,TRAN,MODEL,PARTTYPE,UUID"
+    cols = "NAME,KNAME,PATH,LABEL,FSTYPE,SIZE,MOUNTPOINTS,RM,HOTPLUG,TYPE,TRAN,MODEL,PARTTYPE,UUID"  # i18n: no
     for c in (cols, cols.replace("MOUNTPOINTS", "MOUNTPOINT")):
         try:
             out = subprocess.run([exe, "-J", "-b", "-o", c], capture_output=True, timeout=4, text=True)
@@ -178,7 +179,7 @@ class CommandChain(QObject):
     def _error(self, err):
         """Report a command that failed to start."""
         if err == QProcess.FailedToStart:
-            self.finished.emit(False, f"impossible de lancer {self.proc.program()}", "")
+            self.finished.emit(False, tr("impossible de lancer {program}", program=self.proc.program()), "")
             self.deleteLater()
 
     def _done(self, code, status):
@@ -197,9 +198,9 @@ def _friendly(msg: str) -> str:
     """Turn a udisks/gio/gdbus error message into a short French message for the user."""
     low = msg.lower()
     if "busy" in low or "occupé" in low:
-        return "le périphérique est utilisé par une application (fermez les fichiers ouverts dessus)"
+        return tr("le périphérique est utilisé par une application (fermez les fichiers ouverts dessus)")
     if "not authorized" in low or "notauthorized" in low or "dismissed" in low:
-        return "autorisation refusée"
+        return tr("autorisation refusée")
     msg = re.sub(r"^Error \w+ [^:]*:\s*", "", msg)
     msg = re.sub(r"GDBus\.Error:[\w.]+:\s*", "", msg)
     return msg
@@ -259,11 +260,11 @@ def partition_manager_cmd(dev: Device) -> list[str]:
 # Formatage (UDisks2 via gdbus)
 # --------------------------------------------------------------------------
 FS_CHOICES = [  # clé UDisks, libellé, outil requis, longueur max du nom
-    ("exfat", "exFAT — clés USB et disques, compatible Windows / macOS / Linux", "mkfs.exfat", 15),
-    ("vfat", "FAT32 — compatibilité maximale (fichiers de 4 Go maximum)", "mkfs.fat", 11),
-    ("ntfs", "NTFS — disques pour Windows", "mkfs.ntfs", 32),
-    ("ext4", "ext4 — Linux uniquement", "mkfs.ext4", 16),
-    ("btrfs", "Btrfs — Linux uniquement", "mkfs.btrfs", 255),
+    ("exfat", tr("exFAT — clés USB et disques, compatible Windows / macOS / Linux"), "mkfs.exfat", 15),
+    ("vfat", tr("FAT32 — compatibilité maximale (fichiers de 4 Go maximum)"), "mkfs.fat", 11),
+    ("ntfs", tr("NTFS — disques pour Windows"), "mkfs.ntfs", 32),
+    ("ext4", tr("ext4 — Linux uniquement"), "mkfs.ext4", 16),
+    ("btrfs", tr("Btrfs — Linux uniquement"), "mkfs.btrfs", 255),
 ]
 
 
@@ -301,13 +302,13 @@ def format_cmd(dev: Device, fstype: str, label: str, erase: bool = False) -> lis
 def can_format(dev: Device) -> tuple[bool, str]:
     """Return whether dev can be formatted and, if not, the reason."""
     if dev.system:
-        return False, "ce volume contient le système"
+        return False, tr("ce volume contient le système")
     if dev.optical:
-        return False, "disque optique"
+        return False, tr("disque optique")
     if not _which("gdbus"):
-        return False, "gdbus (GLib) est introuvable"
+        return False, tr("gdbus (GLib) est introuvable")
     if not available_fs():
-        return False, "aucun outil mkfs n'est installé"
+        return False, tr("aucun outil mkfs n'est installé")
     return True, ""
 
 
@@ -316,12 +317,12 @@ class FormatDialog(QDialog):
     def __init__(self, parent, dev: Device):
         super().__init__(parent)
         self.dev = dev
-        self.setWindowTitle("Formater le volume")
+        self.setWindowTitle(tr("Formater le volume"))
         self.setMinimumWidth(520)
         lay = QVBoxLayout(self)
         head = QLabel(f"<b>{dev.display_name()}</b> — {dev.path}"
                       f"{' · ' + dev.model if dev.model else ''} · {human_size(dev.size)}"
-                      f"{' · actuellement ' + dev.fstype if dev.fstype else ''}")
+                      + (tr(" · actuellement {fstype}", fstype=dev.fstype) if dev.fstype else ""))
         head.setTextFormat(Qt.RichText)
         head.setWordWrap(True)
         lay.addWidget(head)
@@ -333,19 +334,19 @@ class FormatDialog(QDialog):
         if dev.fstype in [f[0] for f in self._fs]:
             self.fs.setCurrentIndex([f[0] for f in self._fs].index(dev.fstype))
         self.name = QLineEdit(dev.label)
-        self.name.setPlaceholderText("Nom du volume")
-        form.addRow("Système de fichiers :", self.fs)
-        form.addRow("Nom :", self.name)
+        self.name.setPlaceholderText(tr("Nom du volume"))
+        form.addRow(tr("Système de fichiers :"), self.fs)
+        form.addRow(tr("Nom :"), self.name)
         lay.addLayout(form)
-        self.erase = QCheckBox("Écraser les données avec des zéros (lent, empêche leur récupération)")
+        self.erase = QCheckBox(tr("Écraser les données avec des zéros (lent, empêche leur récupération)"))
         lay.addWidget(self.erase)
-        warn = QLabel("⚠ Toutes les données de ce volume seront définitivement effacées.")
+        warn = QLabel(tr("⚠ Toutes les données de ce volume seront définitivement effacées."))
         warn.setStyleSheet("color: #ff6b6b; font-weight: bold;")
         lay.addWidget(warn)
-        self.confirm = QCheckBox(f"Je confirme vouloir effacer « {dev.display_name()} » ({dev.path})")
+        self.confirm = QCheckBox(tr("Je confirme vouloir effacer « {name} » ({path})", name=dev.display_name(), path=dev.path))
         lay.addWidget(self.confirm)
         bb = QDialogButtonBox(QDialogButtonBox.Cancel)
-        self.ok = bb.addButton("Formater", QDialogButtonBox.AcceptRole)
+        self.ok = bb.addButton(tr("Formater"), QDialogButtonBox.AcceptRole)
         self.ok.setEnabled(False)
         self.ok.setStyleSheet("QPushButton:enabled { background: #d9363e; color: white; }")
         bb.rejected.connect(self.reject)

@@ -20,6 +20,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QSpinBox, QTableWidget, QTableWidgetItem,
                                QVBoxLayout)
 
+from .i18n import tr, tr_n
+
 APP_NAME = "Kestrel"
 APP_VERSION = "1.5.21"
 HOME = os.path.expanduser("~")
@@ -38,11 +40,15 @@ def clean_env() -> dict:
     return env
 
 
+_SIZE_UNITS = (tr("o"), tr("Ko"), tr("Mo"), tr("Go"), tr("To"))
+
+
 def human_size(n: int) -> str:
     """Format a byte count as a human-readable size with French units (o, Ko, Mo…)."""
-    for unit in ("o", "Ko", "Mo", "Go", "To"):
-        if n < 1024 or unit == "To":
-            return f"{n:.0f} {unit}" if unit == "o" else f"{n:.1f} {unit}"
+    last = len(_SIZE_UNITS) - 1
+    for i, unit in enumerate(_SIZE_UNITS):
+        if n < 1024 or i == last:
+            return f"{n:.0f} {unit}" if i == 0 else f"{n:.1f} {unit}"
         n /= 1024
     return str(n)
 
@@ -559,7 +565,7 @@ class FileOpWorker(QObject):
         if self.op != "copy" and os.path.dirname(src_n) == os.path.normpath(self.dst_dir):
             return  # déplacer au même endroit : rien à faire
         if os.path.isdir(src_n) and (os.path.normpath(self.dst_dir) + os.sep).startswith(src_n + os.sep):
-            raise OSError("impossible de copier un dossier dans lui-même")
+            raise OSError(tr("impossible de copier un dossier dans lui-même"))
         dst = unique_dest(self.dst_dir, os.path.basename(src_n))
         if self.op == "copy":
             if os.path.isdir(src_n) and not os.path.islink(src_n):
@@ -601,7 +607,7 @@ class FileOpWorker(QObject):
             for src in self.sources:
                 if self.cancelled:
                     break
-                self._report(0, "Calcul de la taille…")
+                self._report(0, tr("Calcul de la taille…"))
                 n = os.path.normpath(src)
                 self._size_of[n], self._files_of[n] = self._size(n)
             self._total = sum(self._size_of.values())
@@ -637,7 +643,7 @@ class FileOpWorker(QObject):
             except OpCancelled:
                 break
             except Exception as exc:  # noqa: BLE001
-                errors.append(f"{name} : {exc}")
+                errors.append(tr("{name} : {error}", name=name, error=exc))
             if self.op in ("trash", "delete"):
                 self._files_done = i + 1
         self.progress.emit(self.STEPS, self.STEPS, "")
@@ -672,36 +678,36 @@ class BatchRenameDialog(QDialog):
     with a live preview that flags conflicts."""
     def __init__(self, parent, paths: list[str]):
         super().__init__(parent)
-        self.setWindowTitle("Renommage par lot")
+        self.setWindowTitle(tr("Renommage par lot"))
         self.resize(820, 560)
         self.paths = sorted(paths, key=lambda p: natural_key(os.path.basename(p)))
         self.find = QLineEdit()
         self.replace = QLineEdit()
-        self.regex = QCheckBox("Expression régulière")
-        self.case = QCheckBox("Respecter la casse")
+        self.regex = QCheckBox(tr("Expression régulière"))
+        self.case = QCheckBox(tr("Respecter la casse"))
         self.template = QLineEdit("{nom}")
-        self.template.setToolTip("Jetons : {nom} {ext} {n} {n:3} (numéro sur 3 chiffres) {date} {dossier}")
+        self.template.setToolTip(tr("Jetons : {nom} {ext} {n} {n:3} (numéro sur 3 chiffres) {date} {dossier}"))
         self.start = QSpinBox(); self.start.setRange(0, 999999); self.start.setValue(1)
         self.step = QSpinBox(); self.step.setRange(1, 1000); self.step.setValue(1)
-        self.casing = QComboBox(); self.casing.addItems(["Inchangée", "minuscules", "MAJUSCULES", "Majuscule Initiale"])
-        self.with_ext = QCheckBox("Appliquer aussi à l'extension")
+        self.casing = QComboBox(); self.casing.addItems([tr("Inchangée"), tr("minuscules"), tr("MAJUSCULES"), tr("Majuscule Initiale")])
+        self.with_ext = QCheckBox(tr("Appliquer aussi à l'extension"))
         form = QFormLayout()
         row = QHBoxLayout(); row.addWidget(self.find); row.addWidget(QLabel("→")); row.addWidget(self.replace)
-        form.addRow("Rechercher / remplacer :", row)
+        form.addRow(tr("Rechercher / remplacer :"), row)
         row2 = QHBoxLayout(); row2.addWidget(self.regex); row2.addWidget(self.case); row2.addWidget(self.with_ext); row2.addStretch()
         form.addRow("", row2)
-        form.addRow("Modèle de nom :", self.template)
-        row3 = QHBoxLayout(); row3.addWidget(QLabel("Départ")); row3.addWidget(self.start); row3.addWidget(QLabel("Pas")); row3.addWidget(self.step); row3.addStretch()
-        form.addRow("Numérotation {n} :", row3)
-        form.addRow("Casse :", self.casing)
+        form.addRow(tr("Modèle de nom :"), self.template)
+        row3 = QHBoxLayout(); row3.addWidget(QLabel(tr("Départ"))); row3.addWidget(self.start); row3.addWidget(QLabel(tr("Pas"))); row3.addWidget(self.step); row3.addStretch()
+        form.addRow(tr("Numérotation {n} :"), row3)
+        form.addRow(tr("Casse :"), self.casing)
         self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["Nom actuel", "Nouveau nom"])
+        self.table.setHorizontalHeaderLabels([tr("Nom actuel"), tr("Nouveau nom")])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.status = QLabel()
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("Renommer")
+        bb.button(QDialogButtonBox.Ok).setText(tr("Renommer"))
         self.ok = bb.button(QDialogButtonBox.Ok)
         bb.accepted.connect(self.apply)
         bb.rejected.connect(self.reject)
@@ -789,7 +795,8 @@ class BatchRenameDialog(QDialog):
                 b.setForeground(QColor("#7bd88f"))
             self.table.setItem(i, 0, a)
             self.table.setItem(i, 1, b)
-        self.status.setText(f"{changed} modification(s), {problems} conflit(s)")
+        self.status.setText(tr_n(changed, "{n} modification", "{n} modifications") + ", "
+                            + tr_n(problems, "{n} conflit", "{n} conflits"))
         self.ok.setEnabled(problems == 0 and changed > 0)
         self._new = new
 
@@ -810,7 +817,7 @@ class BatchRenameDialog(QDialog):
                 if os.path.exists(tmp):
                     try: os.rename(tmp, src)
                     except OSError: pass
-            QMessageBox.critical(self, APP_NAME, f"Renommage interrompu :\n{e}")
+            QMessageBox.critical(self, APP_NAME, tr("Renommage interrompu :\n{error}", error=e))
             return
         self.renamed = [d for _, d in pairs]
         self.accept()
@@ -864,8 +871,10 @@ def install(set_default: bool = False) -> str:
         fh.write(f"""[Desktop Entry]
 Type=Application
 Name=Kestrel
-GenericName=Explorateur de fichiers
-Comment=Explorateur de fichiers rapide : onglets, vue scindée, Aller à instantané
+GenericName=File manager
+GenericName[fr]=Explorateur de fichiers
+Comment=Fast file manager: tabs, split view, instant Go to
+Comment[fr]=Explorateur de fichiers rapide : onglets, vue scindée, Aller à instantané
 Exec={exec_cmd} %U
 Icon=kestrel
 Terminal=false
@@ -875,9 +884,10 @@ StartupWMClass=kestrel
 Actions=NewWindow;
 
 [Desktop Action NewWindow]
-Name=Nouvelle fenêtre
+Name=New window
+Name[fr]=Nouvelle fenêtre
 Exec={exec_cmd}
-""")
+""")  # i18n: no
     for cmd in (["update-desktop-database", os.path.dirname(DESKTOP_FILE)],
                 ["gtk-update-icon-cache", "-q", "-t", os.path.join(DATA, "icons/hicolor")]):
         if shutil.which(cmd[0]):
@@ -903,17 +913,17 @@ class InstallDialog(QDialog):
     """Dialog offering to install Kestrel for the current user, optionally as the default file manager."""
     def __init__(self, parent):
         super().__init__(parent)
-        self.setWindowTitle("Installer Kestrel")
-        lbl = QLabel("<h3>Installer Kestrel sur cet ordinateur ?</h3>"
-                     "<p>Kestrel sera copié dans <code>~/.local/opt/kestrel</code>, ajouté au menu des "
-                     "applications et disponible avec la commande <code>kestrel</code>.<br>"
-                     "Aucun droit administrateur n'est nécessaire.</p>")
+        self.setWindowTitle(tr("Installer Kestrel"))
+        lbl = QLabel(tr("<h3>Installer Kestrel sur cet ordinateur ?</h3>"
+                        "<p>Kestrel sera copié dans <code>~/.local/opt/kestrel</code>, ajouté au menu des "
+                        "applications et disponible avec la commande <code>kestrel</code>.<br>"
+                        "Aucun droit administrateur n'est nécessaire.</p>"))
         lbl.setWordWrap(True)
-        self.default = QCheckBox("Utiliser Kestrel comme explorateur de fichiers par défaut")
-        self.ask = QCheckBox("Ne plus me demander")
+        self.default = QCheckBox(tr("Utiliser Kestrel comme explorateur de fichiers par défaut"))
+        self.ask = QCheckBox(tr("Ne plus me demander"))
         bb = QDialogButtonBox()
-        bb.addButton("Installer", QDialogButtonBox.AcceptRole)
-        bb.addButton("Plus tard", QDialogButtonBox.RejectRole)
+        bb.addButton(tr("Installer"), QDialogButtonBox.AcceptRole)
+        bb.addButton(tr("Plus tard"), QDialogButtonBox.RejectRole)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay = QVBoxLayout(self)

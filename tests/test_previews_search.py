@@ -2,6 +2,7 @@
 contents (ripgrep, and the Python fallback without it).
 Run: QT_QPA_PLATFORM=offscreen python3 tests/test_previews_search.py"""
 import os, shutil, sys, tempfile, time
+os.environ.setdefault("KESTREL_LANG", "fr")   # the checks read French texts
 tmp = tempfile.mkdtemp()
 os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache", KESTREL_INDEX_ROOTS=tmp)
 D = os.path.join(tmp, "Docs")
