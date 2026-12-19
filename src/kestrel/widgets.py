@@ -166,13 +166,15 @@ class FillColumn(QObject):
 
 
 class WindowCorners(QWidget):
-    """Rounds the corners of the frameless window.
+    """Rounds the corners of the frameless window and draws its 1-pixel border.
 
     The window is translucent and this widget sits above everything else, covering only the
-    four corner squares (via a mask, so ordinary repaints elsewhere never reach it). There it
-    clears the pixels outside the rounded outline, anti-aliased, and strokes the border arc.
-    Children keep painting plain rectangles; when one repaints under a corner, Qt repaints this
-    widget on top of it, so the corner stays round."""
+    four corner squares and 1-pixel strips along the edges (via a mask, so ordinary repaints
+    elsewhere never reach it). In the corners it clears the pixels outside the rounded inner
+    outline, then fills the border as an anti-aliased ring one device pixel wide: filling (rather
+    than stroking a path half a logical pixel in) puts exact partial transparency on the outer
+    edge at any scale (1.3 included). Children keep painting plain rectangles; when one repaints
+    under the overlay, Qt repaints the overlay on top of it."""
     RADIUS = 10
 
     def __init__(self, win: QMainWindow):
@@ -182,7 +184,7 @@ class WindowCorners(QWidget):
         self.setFocusPolicy(Qt.NoFocus)
 
     def fit(self):
-        """Cover the window, mask to the corners and stay on top (call on resize and show)."""
+        """Cover the window, mask to the corners and edges and stay on top (call on resize and show)."""
         win = self.parentWidget()
         self.setGeometry(win.rect())
         s = self.RADIUS + 1
@@ -190,25 +192,28 @@ class WindowCorners(QWidget):
         region = QRegion()
         for x, y in ((0, 0), (w - s, 0), (0, h - s), (w - s, h - s)):
             region += QRegion(x, y, s, s)
+        for r in ((0, 0, w, 1), (0, h - 1, w, 1), (0, 0, 1, h), (w - 1, 0, 1, h)):
+            region += QRegion(*r)
         self.setMask(region)
         self.raise_()
 
     def paintEvent(self, ev):
-        """Clear outside the rounded outline and draw the border arcs."""
+        """Clear outside the rounded shape and fill the border ring."""
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        outline = QPainterPath()
-        outline.addRoundedRect(r, self.RADIUS, self.RADIUS)
-        outside = QPainterPath()
-        outside.addRect(QRectF(self.rect()))
+        bw = 1 / max(1.0, self.devicePixelRatioF())   # one device pixel
+        full = QRectF(self.rect())
+        outer = QPainterPath()
+        outer.addRoundedRect(full, self.RADIUS, self.RADIUS)
+        inner = QPainterPath()
+        inner.addRoundedRect(full.adjusted(bw, bw, -bw, -bw), self.RADIUS - bw, self.RADIUS - bw)
+        everything = QPainterPath()
+        everything.addRect(full)
+        # clear the ring's place too, so its outer edge gets exactly its own coverage as alpha
         p.setCompositionMode(QPainter.CompositionMode_Clear)
-        p.fillPath(outside.subtracted(outline), Qt.transparent)
+        p.fillPath(everything.subtracted(inner), Qt.transparent)
         p.setCompositionMode(QPainter.CompositionMode_SourceOver)
-        p.setPen(QPen(QColor(T["border"]), 1))
-        p.setBrush(Qt.NoBrush)
-        p.drawPath(outline)
-
+        p.fillPath(outer.subtracted(inner), QColor(T["border"]))
 
 
 class WindowControls(QWidget):

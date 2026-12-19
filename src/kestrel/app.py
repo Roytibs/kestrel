@@ -73,7 +73,7 @@ class MainWindow(QMainWindow):
         if os.environ.get("KESTREL_INDEX_ROOTS"):  # override (tests): os.pathsep-separated folders
             roots = [r for r in os.environ["KESTREL_INDEX_ROOTS"].split(os.pathsep) if os.path.isdir(r)]
         self.index = FileIndex(roots)
-        QTimer.singleShot(1500, self._refresh_kdeconnect)   # device list ready for the first context menu
+        QTimer.singleShot(8000, self._refresh_kdeconnect)   # device list for the Share menu; not at startup (starting a process stalls the UI)
         self.active_pane: Pane | None = None
         self._workers = []
         self._recents_timer = QTimer(self)
@@ -1071,7 +1071,9 @@ class MainWindow(QMainWindow):
         busy.show()
 
         def done(ok, err, _out):
-            busy.close()
+            busy.cancel()
+            busy.hide()
+            busy.deleteLater()
             if not ok:
                 self.sidebar.refresh()
                 QMessageBox.warning(self, APP_NAME, f"Le formatage a échoué :\n{err}")
@@ -1169,7 +1171,10 @@ class MainWindow(QMainWindow):
 
         def finished(errors):
             thread.quit()
-            dlg.close()
+            dlg.canceled.disconnect()   # closing emits canceled: not a user cancel
+            dlg.cancel()   # also stops the "show after 0.4 s" timer (see run_op)
+            dlg.hide()
+            dlg.deleteLater()
             self._workers.remove((thread, worker, bridge))
             bridge.deleteLater()
             services()["stats"].forget_under(dst)
@@ -1265,7 +1270,11 @@ class MainWindow(QMainWindow):
         def finished(errors):
             thread.quit()
             dlg.canceled.disconnect()   # closing a QProgressDialog emits canceled: not a user cancel
-            dlg.close()
+            # cancel() (not close()) also stops the dialog's "show after 0.4 s" timer: a quick
+            # operation closed the dialog before it fired, then the timer showed it, stuck at 100 %
+            dlg.cancel()
+            dlg.hide()
+            dlg.deleteLater()
             self._workers.remove((thread, worker, bridge))
             bridge.deleteLater()
             stats = services()["stats"]

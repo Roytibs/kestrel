@@ -59,7 +59,7 @@ v.navigate(os.path.join(D, "code")); wait(300)
 v.select_names(["outil.py"]); wait(400)
 check("code : texte coloré", insp.stack.currentWidget() is insp.text and insp._highlighter is not None)
 v.navigate(D); wait(300)
-if insp.pdf is not None:
+if __import__("kestrel.previews", fromlist=["x"]).PdfPreview is not None:
     v.select_names(["rapport.pdf"]); wait(500)
     check("PDF : pages affichées", insp.stack.currentWidget() is insp.pdf and insp.pdf.pages() == 3)
 else:

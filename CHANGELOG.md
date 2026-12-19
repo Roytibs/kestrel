@@ -5,6 +5,22 @@ AppImages; their individual changes were not recorded. This history starts when 
 brought into a local repository.
 
 ## Unreleased
+- Properties dialog: the tabs scroll instead of squeezing their rows (the media rows arrive
+  after ffprobe and cut the full path in half), and paths (full path, location, link target)
+  wrap anywhere in a read-only text field, since a long file name has no space to wrap at.
+- Faster start: the window shows in ~0.3 s instead of ~1.4 s. The inspector's audio player
+  (QMediaPlayer loads FFmpeg and the audio output, ~1.1 s) and PDF view are created on first
+  use. Loading the "Go to" index (tens of MB of paths) splits it 1 MB at a time, so it no
+  longer holds the GIL for ~140 ms (a freeze 1.5 s after start). The KDE Connect device list
+  is first read 8 s after start.
+- Smoother window corners: the border is now a ring one device pixel wide, filled (not
+  stroked half a logical pixel in), after clearing outside its inner outline, so the outer
+  edge gets exact partial transparency at any scale. The border also runs along the straight
+  edges instead of stopping 11 px from each corner.
+- Fixed: after a quick copy, move, trash, delete or archive job (under 0.4 s), the progress
+  dialog appeared afterwards and stayed open at 100 %. Closing it did not stop
+  QProgressDialog's "show after the minimum duration" timer; the dialogs are now cancelled
+  (which stops it) and deleted. Test added to test_fileops.py.
 - Tree view: the folder and file counters include the rows of unfolded folders, and follow
   them as folders are unfolded or folded.
 - Tree view: unfolded subfolders are remembered per folder (50 folders per tab) and unfolded

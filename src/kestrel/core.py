@@ -298,10 +298,22 @@ class FileIndex(QObject):
                     return fh.read()
             except OSError:
                 return ""
-        dt, ft = read(self._out + ".dirs"), read(self._out + ".files")
-        dirs = dt.split("\n") if dt else []
-        files = ft.split("\n") if ft else []
-        lower = (dt.lower().split("\n") if dt else []) + (ft.lower().split("\n") if ft else [])
+        def lines(text):
+            """Split text into lines and their lowercase copies, 1 MB at a time: one split or
+            lower() of tens of MB holds the GIL for over 100 ms and froze the UI at startup."""
+            out, low, pos, size = [], [], 0, len(text)
+            while pos < size:
+                end = text.find("\n", min(size, pos + (1 << 20)))
+                end = size if end < 0 else end
+                part = text[pos:end]
+                out += part.split("\n")
+                low += part.lower().split("\n")
+                pos = end + 1
+                time.sleep(0)   # let the UI thread run between slices
+            return out, low
+        dirs, ldirs = lines(read(self._out + ".dirs"))
+        files, lfiles = lines(read(self._out + ".files"))
+        lower = ldirs + lfiles
         paths = dirs + files
         isdir = [True] * len(dirs) + [False] * len(files)
         with self._lock:

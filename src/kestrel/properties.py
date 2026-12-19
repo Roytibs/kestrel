@@ -16,12 +16,13 @@ import threading
 import time
 
 from PySide6.QtCore import QDateTime, QLocale, QMimeDatabase, QObject, QSize, Qt, Signal, Slot
-from PySide6.QtGui import QIcon, QImageReader
+from PySide6.QtGui import QIcon, QImageReader, QTextOption
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QFormLayout, QFrame, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QProgressBar,
-                               QPushButton, QTabWidget, QVBoxLayout, QWidget)
+                               QPushButton, QScrollArea, QSizePolicy, QTabWidget, QTextEdit,
+                               QVBoxLayout, QWidget)
 
 from .core import APP_NAME, HOME
 from .look import T, icon_for, smooth, ui_icon
@@ -490,6 +491,48 @@ FILE_PERMS = [("Interdit", 0), ("Lecture seule", 4), ("Lecture et écriture", 6)
 DIR_PERMS = [("Interdit", 0), ("Peut afficher le contenu", 5), ("Peut afficher et modifier le contenu", 7)]
 
 
+def _scrolled(w: QWidget) -> QScrollArea:
+    """w in a frameless scroll area that follows the dialog's width."""
+    sa = QScrollArea()
+    sa.setWidget(w)
+    sa.setWidgetResizable(True)
+    sa.setFrameShape(QFrame.NoFrame)
+    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    sa.viewport().setAutoFillBackground(False)
+    w.setAutoFillBackground(False)
+    return sa
+
+
+class PathText(QTextEdit):
+    """Read-only, selectable text that wraps anywhere and grows to fit its lines, for paths:
+    a QLabel only wraps at spaces, so a long file name overflowed or was cut."""
+
+    def __init__(self, text: str):
+        super().__init__()
+        self.setPlainText(text)
+        self.setReadOnly(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setStyleSheet("QTextEdit { background: transparent; border: none; padding: 0; }")
+        self.document().setDocumentMargin(0)
+        self.viewport().setCursor(Qt.IBeamCursor)
+        self._fit()
+
+    def _fit(self):
+        self.document().setTextWidth(max(1, self.viewport().width()))
+        h = int(self.document().size().height() + 0.99)
+        if self.height() != h:
+            self.setFixedHeight(max(h, self.fontMetrics().height()))
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._fit()
+
+
 class PropertiesDialog(QDialog):
     """Properties dialog for one or several paths: General, Permissions, Checksums and Details tabs.
     Changes (permissions, group, rename) are applied on OK."""
@@ -520,12 +563,13 @@ class PropertiesDialog(QDialog):
 
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(False)
-        self.tabs.addTab(self._general(), "Général")
-        self.tabs.addTab(self._perms(), "Droits d'accès")
-        self.hash_tab = self.tabs.addTab(self._checksums(), "Sommes de contrôle")
+        # the tabs scroll rather than squeeze their rows (the media rows arrive after ffprobe)
+        self.tabs.addTab(_scrolled(self._general()), "Général")
+        self.tabs.addTab(_scrolled(self._perms()), "Droits d'accès")
+        self.hash_tab = self.tabs.addTab(_scrolled(self._checksums()), "Sommes de contrôle")
         self.tabs.setTabEnabled(self.hash_tab, self.single and not self.is_dir and self.st is not None
                                 and stat.S_ISREG(self.st.st_mode))
-        self.tabs.addTab(self._details(), "Détails")
+        self.tabs.addTab(_scrolled(self._details()), "Détails")
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Ok")
         bb.button(QDialogButtonBox.Ok).setIcon(ui_icon("check"))
@@ -545,9 +589,10 @@ class PropertiesDialog(QDialog):
         super().done(r)
 
     # ----- Général
-    def _row(self, form, key, value, selectable=True):
-        """Add a "key: value" row to a form and return the value widget."""
-        v = value if isinstance(value, QWidget) else QLabel(value)
+    def _row(self, form, key, value, selectable=True, path=False):
+        """Add a "key: value" row to a form and return the value widget. A path is shown in a
+        PathText, which wraps anywhere (a long file name has no space to wrap at)."""
+        v = value if isinstance(value, QWidget) else PathText(value) if path else QLabel(value)
         if isinstance(v, QLabel):
             v.setWordWrap(True)
             if selectable:
@@ -593,7 +638,7 @@ class PropertiesDialog(QDialog):
             else:
                 self._row(form, "Contenu", self.mt.name())
             if st and stat.S_ISLNK(st.st_mode):
-                self._row(form, "Lien vers", os.readlink(self.path))
+                self._row(form, "Lien vers", os.readlink(self.path), path=True)
             if not self.is_dir:
                 self._open_with_row(form)
         else:
@@ -601,7 +646,7 @@ class PropertiesDialog(QDialog):
             self._row(form, "Type", f"{len(self.paths) - nd} fichier(s), {nd} dossier(s)")
             self.content_lbl = self._row(form, "Contenu", "Calcul en cours…")
         self._sep(form)
-        self._row(form, "Emplacement", os.path.dirname(self.path) or "/")
+        self._row(form, "Emplacement", os.path.dirname(self.path) or "/", path=True)
         if self.single and not self.is_dir and st:
             self._row(form, "Taille", size_fr(st.st_size))
             self._row(form, "Taille sur disque", size_fr(st.st_blocks * 512))
@@ -1003,7 +1048,7 @@ class PropertiesDialog(QDialog):
                     mp = sz.width() * sz.height() / 1e6
                     rows += [("Dimensions", f"{sz.width()} × {sz.height()} px ({mp:.1f} Mpx)")]
         for k, v in rows:
-            self._row(self.details_form, k, v)
+            self._row(self.details_form, k, v, path=k == "Chemin complet")
         mime = self.mt.name()
         if self.single and not self.is_dir and (mime.startswith(("video/", "audio/")) or mime in (
                 "application/x-matroska", "application/ogg")) and shutil.which("ffprobe"):

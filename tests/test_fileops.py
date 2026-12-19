@@ -91,6 +91,14 @@ asked = []
 QMessageBox.question = staticmethod(lambda *a, **k: (asked.append(1), QMessageBox.Yes)[1])
 g = op("corbeille refusée", lambda: w.run_op("trash", [ro]), lambda: not busy() and not os.path.exists(ro), timeout=10)
 check("corbeille refusée : question posée puis suppression définitive", bool(asked) and not os.path.exists(ro))
+# 7b. petite copie (plus courte que le délai d'affichage) : aucune fenêtre ne doit rester
+from PySide6.QtWidgets import QProgressDialog
+with open(os.path.join(A, "photo.jpg"), "wb") as fh:
+    fh.write(os.urandom(1 << 20))
+op("petite copie", lambda: w.run_op("copy", [os.path.join(A, "photo.jpg")], B))
+run_until(lambda: False, 1.0)   # au-delà des 0,4 s du minuteur d'affichage
+stuck = [d for d in w.findChildren(QProgressDialog) if d.isVisible()]
+check("petite copie : pas de fenêtre de progression restée ouverte", not stuck and os.path.exists(os.path.join(B, "photo.jpg")))
 # 8. menu contextuel sans attendre kdeconnect-cli
 t0 = time.perf_counter(); w._kdeconnect_devices(); dt = time.perf_counter() - t0
 check(f"liste KDE Connect lue sans attendre ({1000*dt:.1f} ms)", dt < 0.05)

@@ -172,12 +172,13 @@ class Inspector(QFrame):
         self._highlighter = None
         self.find_text = ""   # set by the window during a search in contents: jump to it
         # PDF pages and an audio player, when QtPdf / QtMultimedia are installed
-        self.pdf = PdfPreview() if PdfPreview else None
-        self.audio = AudioPreview() if AudioPreview else None
+        # PDF pages and audio player: created on first use (QMediaPlayer loads FFmpeg and the
+        # audio output, about 1 s, which used to delay every start)
+        self._pdf = None
+        self._audio = None
         self.stack = QStackedWidget()
-        for w in (self.viewer, self.text, self.listing, self.big, self.pdf, self.audio):
-            if w is not None:
-                self.stack.addWidget(w)
+        for w in (self.viewer, self.text, self.listing, self.big):
+            self.stack.addWidget(w)
 
         # --- infos
         self.info = QWidget()
@@ -229,6 +230,22 @@ class Inspector(QFrame):
         self._timer.timeout.connect(self._render)
         self._waiting = None
         services()["thumbs"].ready.connect(self._thumb_ready)
+
+    @property
+    def pdf(self):
+        """The PDF preview, created on first use (None without QtPdf)."""
+        if self._pdf is None and PdfPreview is not None:
+            self._pdf = PdfPreview()
+            self.stack.addWidget(self._pdf)
+        return self._pdf
+
+    @property
+    def audio(self):
+        """The audio player, created on first use (None without QtMultimedia)."""
+        if self._audio is None and AudioPreview is not None:
+            self._audio = AudioPreview()
+            self.stack.addWidget(self._audio)
+        return self._audio
 
     def _thumb_ready(self, path):
         """Re-render when the awaited video thumbnail becomes available."""
@@ -302,10 +319,10 @@ class Inspector(QFrame):
         """Build the metadata rows and pick the preview for the current path."""
         path = self._path
         self._image_path = None
-        if self.audio is not None and self.audio.player.source().toLocalFile() != path:
-            self.audio.stop()   # another selection: the sound stops
-        if self.pdf is not None and self.stack.currentWidget() is self.pdf:
-            self.pdf.clear()
+        if self._audio is not None and self._audio.player.source().toLocalFile() != path:
+            self._audio.stop()   # another selection: the sound stops
+        if self._pdf is not None and self.stack.currentWidget() is self._pdf:
+            self._pdf.clear()
         if not path or not os.path.lexists(path):
             self.title.setText("Aucune sélection")
             self._set_rows([])
@@ -351,7 +368,7 @@ class Inspector(QFrame):
             self.stack.setCurrentWidget(self.listing)
             self._image_tools(False)
             return
-        if self.pdf is not None and mt.name() == "application/pdf" and self.pdf.load(path):
+        if PdfPreview is not None and mt.name() == "application/pdf" and self.pdf.load(path):
             rows.insert(3, ("Pages", str(self.pdf.pages())))
             self._set_rows(rows)
             self._image_tools(False)
@@ -375,7 +392,7 @@ class Inspector(QFrame):
                 self._image_tools(True)
                 return
         self._image_tools(False)
-        if self.audio is not None and mt.name().startswith("audio/"):
+        if AudioPreview is not None and mt.name().startswith("audio/"):
             self._set_rows(rows)
             self.audio.load(path, icon_for(path, False).pixmap(96, 96))
             self.stack.setCurrentWidget(self.audio)
