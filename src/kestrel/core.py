@@ -413,6 +413,9 @@ class FileOpWorker(QObject):
     file and removes the partial copy), by item for trash and delete. ``failed`` lists the
     paths that could not be trashed, for the caller to offer permanent deletion."""
     progress = Signal(int, int, str)
+    # (bytes done, bytes total, files done, files total, current name), at most ~10 times a
+    # second, for the transfer window (speed, time left, file count)
+    stats = Signal(object)
     done = Signal(list)
     STEPS = 1000
     CHUNK = 4 << 20
@@ -421,6 +424,10 @@ class FileOpWorker(QObject):
         super().__init__()
         self.op, self.sources, self.dst_dir = op, sources, dst_dir
         self.cancelled = False
+        self.paused = False   # set from the UI: the copy waits between chunks
+        self._files_total = 0
+        self._files_done = 0
+        self._stats_at = 0.0
         self.failed: list[str] = []
         self._total = 0
         self._done_bytes = 0
@@ -429,11 +436,22 @@ class FileOpWorker(QObject):
 
     # ----- progress
     def _report(self, frac: float, name: str):
-        """Emit progress when the thousandth or the name changes."""
+        """Emit progress when the thousandth or the name changes, and the stats now and then."""
         k = int(max(0.0, min(1.0, frac)) * self.STEPS)
         if k != self._last or name != self._name:
             self._last, self._name = k, name
             self.progress.emit(k, self.STEPS, name)
+        self._emit_stats()
+
+    def _emit_stats(self, force: bool = False):
+        now = time.monotonic()
+        if force or now - self._stats_at >= 0.1:
+            self._stats_at = now
+            self.stats.emit((self._done_bytes, self._total, self._files_done, self._files_total, self._name))
+
+    def _wait_if_paused(self):
+        while self.paused and not self.cancelled:
+            time.sleep(0.05)
 
     def _bytes(self, n: int):
         """Count copied bytes and report."""
@@ -442,37 +460,40 @@ class FileOpWorker(QObject):
             self._report(self._done_bytes / self._total, self._name)
 
     @staticmethod
-    def _size(path: str) -> int:
-        """Bytes a copy of path will write (symlinks count as nothing)."""
+    def _size(path: str) -> tuple[int, int]:
+        """(bytes, files) a copy of path will write (symlinks count as a file of no size)."""
         try:
             if os.path.islink(path):
-                return 0
+                return 0, 1
             if not os.path.isdir(path):
-                return os.path.getsize(path)
+                return os.path.getsize(path), 1
         except OSError:
-            return 0
-        total = 0
+            return 0, 1
+        total = files_n = 0
         for root, _dirs, files in os.walk(path):
             for f in files:
+                files_n += 1
                 try:
                     fp = os.path.join(root, f)
                     if not os.path.islink(fp):
                         total += os.path.getsize(fp)
                 except OSError:
                     pass
-        return total
+        return total, files_n
 
     # ----- copying
     def _copy_file(self, src, dst, *, follow_symlinks=True):
         """shutil-compatible copy function: copy in chunks, checking for cancellation."""
         if os.path.islink(src) and not follow_symlinks:
             os.symlink(os.readlink(src), dst)
+            self._files_done += 1
             return dst
         if os.path.isdir(dst):
             dst = os.path.join(dst, os.path.basename(src))
         try:
             with open(src, "rb") as fi, open(dst, "wb") as fo:
                 while True:
+                    self._wait_if_paused()
                     if self.cancelled:
                         raise OpCancelled()
                     buf = fi.read(self.CHUNK)
@@ -487,6 +508,8 @@ class FileOpWorker(QObject):
                 pass
             raise
         shutil.copystat(src, dst, follow_symlinks=follow_symlinks)
+        self._files_done += 1
+        self._emit_stats()
         return dst
 
     def _copy_or_move(self, src_n: str):
@@ -510,6 +533,7 @@ class FileOpWorker(QObject):
             # same filesystem: a rename, instant; otherwise copied in chunks then deleted
             try:
                 os.rename(src_n, dst)
+                self._files_done += self._files_of.get(src_n, 1)
                 self._bytes(self._size_of.get(src_n, 0))
                 return
             except OSError:
@@ -531,14 +555,19 @@ class FileOpWorker(QObject):
         errors = []
         total = len(self.sources)
         if self.op in ("copy", "move"):
-            self._size_of = {}
+            self._size_of, self._files_of = {}, {}
             for src in self.sources:
                 if self.cancelled:
                     break
                 self._report(0, "Calcul de la taille…")
-                self._size_of[os.path.normpath(src)] = self._size(os.path.normpath(src))
+                n = os.path.normpath(src)
+                self._size_of[n], self._files_of[n] = self._size(n)
             self._total = sum(self._size_of.values())
+            self._files_total = sum(self._files_of.values())
+        else:
+            self._files_total = total
         for i, src in enumerate(self.sources):
+            self._wait_if_paused()
             if self.cancelled:
                 break
             src_n = os.path.normpath(src)
@@ -567,7 +596,10 @@ class FileOpWorker(QObject):
                 break
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"{name} : {exc}")
+            if self.op in ("trash", "delete"):
+                self._files_done = i + 1
         self.progress.emit(self.STEPS, self.STEPS, "")
+        self._emit_stats(force=True)
         self.done.emit(errors)
 
 

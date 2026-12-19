@@ -28,6 +28,7 @@ from .core import (APP_NAME, APP_VERSION, HOME, BatchRenameDialog, FileIndex, Fi
 from . import look
 from . import shortcuts
 from .inspector import Inspector
+from .opdialog import FileOpDialog
 from .properties import AppChooser, PropertiesDialog, set_default_app
 from . import archive, devices, tags
 from .look import T, ActionDelegate, SidebarDelegate, services, ui_icon  # noqa: F401  (delegates: tests)
@@ -436,16 +437,20 @@ class MainWindow(QMainWindow):
         add("tableft", "Décaler l'onglet à gauche", "Ctrl+Shift+PgUp", lambda: self.active_pane.move_tab(-1), "arrow-left")
         add("tabright", "Décaler l'onglet à droite", "Ctrl+Shift+PgDown", lambda: self.active_pane.move_tab(1), "arrow-right")
         add("closealltabs", "Fermer tous les onglets", "Ctrl+Shift+W", lambda: self.active_pane.close_all())
-        add("locktab", "Verrouiller / déverrouiller l'onglet", None, lambda: V().set_locked(not V().locked), "lock")
+        add("locktab", "Verrouiller l'onglet", None, lambda: V().set_locked(not V().locked), "lock", checkable=True)
         add("newwindow", "Ouvrir dans une nouvelle fenêtre", "Ctrl+N", lambda: self.open_in_window(V().current), "window")
         add("inspectorpos", "Inspecteur à droite / en bas", None, self.toggle_inspector_pos, "panel-bottom")
-        add("recursive", "Filtrer dans les sous-dossiers", "Ctrl+Shift+F", self.recursive_filter, "subfolders")
-        add("content_search", "Chercher dans le contenu des fichiers", "Ctrl+Alt+F", self.content_filter, "text-search")
-        add("mixed", "Dossiers d'abord / mélangés", None, lambda: V()._toggle_mixed(), "list")
-        add("listmode", "Affichage liste", "Ctrl+3", lambda: self.set_mode(2), "list")
+        add("recursive", "Filtrer dans les sous-dossiers", "Ctrl+Shift+F", self.recursive_filter, "subfolders",
+            checkable=True)
+        add("content_search", "Chercher dans le contenu des fichiers", "Ctrl+Alt+F", self.content_filter,
+            "text-search", checkable=True)
+        add("mixed", "Mélanger dossiers et fichiers", None, lambda: V()._toggle_mixed(), "list", checkable=True)
+        add("listmode", "Affichage liste", "Ctrl+3", lambda: self.set_mode(2), "list", checkable=True)
+        add("treemode", "Affichage arbre", "Ctrl+4", lambda: self.set_mode(1), "subfolders", checkable=True)
         add("otherpane", "Passer à l'autre panneau", "F6", self.switch_pane)
         add("preview", "Inspecteur", ["Space", "F3"], self.toggle_preview, "eye", checkable=True)
-        add("sidebar", "Barre latérale", "Ctrl+B", lambda: self.toggle_sidebar(not self.sidebar.isVisible()), "sidebar")
+        add("sidebar", "Barre latérale", "Ctrl+B", lambda: self.toggle_sidebar(not self.sidebar.isVisible()), "sidebar",
+            checkable=True)
         add("back", "Précédent", "Alt+Left", lambda: V().back(), "back")
         add("forward", "Suivant", "Alt+Right", lambda: V().forward(), "forward")
         add("up", "Dossier parent", ["Alt+Up", "Backspace"], lambda: V().up(), "up")
@@ -472,8 +477,8 @@ class MainWindow(QMainWindow):
         add("selectall", "Tout sélectionner", "Ctrl+A", lambda: V().view().selectAll(), "check")
         add("hidden", "Afficher les fichiers cachés", "Ctrl+H", self.toggle_hidden, "eye", checkable=True)
         add("previews", "Afficher les aperçus", "F12", self.toggle_previews, "image", checkable=True)
-        add("details", "Affichage détails", "Ctrl+1", lambda: self.set_mode(0), "list")
-        add("icons", "Affichage vignettes", "Ctrl+2", lambda: self.set_mode(3), "grid")
+        add("details", "Affichage détails", "Ctrl+1", lambda: self.set_mode(0), "list", checkable=True)
+        add("icons", "Affichage vignettes", "Ctrl+2", lambda: self.set_mode(3), "grid", checkable=True)
         add("zoomin", "Agrandir l'affichage", "Ctrl+=", lambda: V().step_level(1))
         add("zoomout", "Réduire l'affichage", "Ctrl+-", lambda: V().step_level(-1))
         add("bookmark", "Ajouter / retirer des favoris", "Ctrl+D", lambda: self.toggle_bookmark(V().current), "bookmark")
@@ -500,6 +505,7 @@ class MainWindow(QMainWindow):
         add("install", "Installer / intégrer au système…", None, lambda: self.offer_install(force=True), "download")
         add("uninstall", "Désinstaller Kestrel", None, self.do_uninstall, "trash")
         add("shortcuts", "Raccourcis clavier…", None, self.edit_shortcuts, "keyboard")
+        add("options", "Options…", "Ctrl+,", self.show_options, "settings")
         add("about", "À propos de Kestrel", None, self.about, "info")
         add("quit", "Quitter", "Ctrl+Q", self.close, "power")
         shortcuts.apply(self.acts, self.default_shortcuts, self.settings)
@@ -517,36 +523,34 @@ class MainWindow(QMainWindow):
             self.acts[f"{key}_{val}"].setChecked(True)
             self.set_scroll(key, val, save=False)
 
-    def show_main_menu(self, button):
-        """Show the main menu (the … button) under button."""
-        a = self.acts
-        m = QMenu(self)
+    def sync_action_states(self):
+        """Tick the actions that show a state (view mode, panels, the current tab's lock, sort,
+        filters) to match it; called before any menu or the palette shows them."""
+        a, v = self.acts, self.view()
+        mode = v.mode_of(v.level)
+        states = {"details": mode == 0, "treemode": mode == 1, "listmode": mode == 2, "icons": mode == 3,
+                  "mixed": v.proxy.mixed, "sidebar": self.sidebar.isVisible(), "locktab": v.locked,
+                  "preview": self.preview.isVisible(), "recursive": v.b_rec.isChecked(),
+                  "content_search": v.b_content.isChecked(), "previews": look.PREVIEWS["on"],
+                  "hidden": self.settings.value("showHidden", False, bool)}
+        for key, on in states.items():
+            if key in a and a[key].isChecked() != on:
+                a[key].blockSignals(True)
+                a[key].setChecked(on)
+                a[key].blockSignals(False)
 
-        def sub(title, icon, keys):
-            s = m.addMenu(ui_icon(icon), title)
-            for k in keys:
-                s.addSeparator() if k is None else s.addAction(a[k])
-        for k in ("goto", "palette"):
-            m.addAction(a[k])
-        m.addSeparator()
-        for k in ("details", "listmode", "icons", "previews", None, "splitright", "splitbottom", "split", None,
-                  "preview", "inspectorpos", "sidebar", "hidden", "recursive"):
-            m.addSeparator() if k is None else m.addAction(a[k])
-        m.addSeparator()
-        sub("Onglets", "tab", ["newtab", "newwindow", "reopen", None, "tableft", "tabright", "locktab", None,
-                               "closetab", "closealltabs"])
-        sub("Fichier", "folder", ["newfolder", "newfile", None, "terminal", "props"])
-        sub("Édition", "rename", ["copy", "cut", "paste", "dup", None, "rename", "batch", None, "trash", "delete",
-                                  None, "selectall", "copypath"])
-        sub("Défilement", "list", ["smoothscroll", None, "scrollSpeed_slow", "scrollSpeed_normal", "scrollSpeed_fast",
-                                   None, "scrollAnim_short", "scrollAnim_normal", "scrollAnim_long", None,
-                                   "scrolldebug"])
-        sub("Réglages", "theme", ["theme", "shortcuts", "nativeframe", "gpurender", "reindex", None, "install",
-                                  "uninstall"])
-        m.addSeparator()
-        m.addAction(a["about"])
-        m.addAction(a["quit"])
-        m.exec(button.mapToGlobal(QPoint(button.width() - m.sizeHint().width(), button.height())))
+    def show_main_menu(self, button):
+        """Show the main menu (the … button) under button: a short list of the everyday
+        commands (the settings are in Options, every command in the palette), in the same
+        searchable popup as the context menu so its on/off actions show their switch."""
+        a = self.acts
+        pop = ActionPopup(self)
+        pop.setAttribute(Qt.WA_DeleteOnClose)
+        pop.set_actions([a[k] if k else None for k in
+                         ("newtab", "newwindow", "reopen", None, "goto", "palette", None,
+                          "split", "preview", "sidebar", None, "options", None, "about", "quit")])
+        width = 340
+        pop.show_at(button.mapToGlobal(QPoint(button.width() - width, button.height())), width)
 
     # ----- état courant
     def view(self) -> FolderView:
@@ -595,6 +599,20 @@ class MainWindow(QMainWindow):
         v = self.view()
         v.b_content.setChecked(not v.b_content.isChecked())
         v.filter.setFocus()
+
+    def show_options(self, page: str = ""):
+        """Open the Options window (one per main window), optionally on a category."""
+        from .options import OptionsDialog
+        dlg = getattr(self, "_options", None)
+        if dlg is None:
+            dlg = self._options = OptionsDialog(self)
+            dlg.finished.connect(lambda *_: setattr(self, "_options", None))
+            dlg.setAttribute(Qt.WA_DeleteOnClose)
+        if page:
+            dlg.open_page(page)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
 
     def edit_shortcuts(self):
         """Open the keyboard shortcuts editor."""
@@ -734,7 +752,8 @@ class MainWindow(QMainWindow):
         else:
             items = [a[k] if k else None for k in
                      ["paste", None, "newfolder", "newfile", None, "terminal", "refresh", "bookmark", None,
-                      "details", "listmode", "icons", "previews", "hidden", "mixed", None, "preview", "splitright",
+                      "details", "treemode", "listmode", "icons", "previews", "hidden", "mixed", None, "preview",
+                      "splitright",
                       "splitbottom", None, "props"]]
         pop.set_actions(items)
         pop.show_at(gpos, 340)
@@ -1258,23 +1277,19 @@ class MainWindow(QMainWindow):
         thread = QThread(self)
         worker.moveToThread(thread)
         title = self.OP_TITLES.get(op, op)
-        dlg = QProgressDialog("Préparation…", "Annuler", 0, FileOpWorker.STEPS, self)
-        dlg.setWindowTitle(title)
-        dlg.setMinimumDuration(400)
-        dlg.setAutoClose(False)
-        dlg.setAutoReset(False)
-        dlg.canceled.connect(lambda: setattr(worker, "cancelled", True))
         names = [os.path.basename(os.path.normpath(p)) for p in paths]
         where = dst or self.view().current
+        what = f"« {names[0]} »" if len(names) == 1 else f"{len(names)} éléments"
+        heading = f"{title} de {what}" + (f" vers {os.path.basename(dst.rstrip('/')) or dst}"
+                                          if op in ("copy", "move") else "")
+        dlg = FileOpDialog(self, title, heading, by_bytes=op in ("copy", "move"))
+        dlg.cancelRequested.connect(lambda: setattr(worker, "cancelled", True))
+        dlg.pauseToggled.connect(lambda on: setattr(worker, "paused", on))
+        worker.stats.connect(dlg.update_stats)
 
         def finished(errors):
             thread.quit()
-            dlg.canceled.disconnect()   # closing a QProgressDialog emits canceled: not a user cancel
-            # cancel() (not close()) also stops the dialog's "show after 0.4 s" timer: a quick
-            # operation closed the dialog before it fired, then the timer showed it, stuck at 100 %
-            dlg.cancel()
-            dlg.hide()
-            dlg.deleteLater()
+            dlg.finish()   # also stops its "show after 0.4 s" timer
             self._workers.remove((thread, worker, bridge))
             bridge.deleteLater()
             stats = services()["stats"]
@@ -1304,7 +1319,6 @@ class MainWindow(QMainWindow):
                 if v.current == dst:
                     QTimer.singleShot(300, lambda: v.select_names(names))
         bridge = OpBridge(dlg, finished, self)
-        worker.progress.connect(bridge.progress)
         worker.done.connect(bridge.done)
         thread.started.connect(worker.run)
         self._workers.append((thread, worker, bridge))

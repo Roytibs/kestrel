@@ -30,7 +30,9 @@ interface is in French.
 - **Filtering.** Type anywhere to filter the current folder; Ctrl+Shift+F searches subfolders
   too, Ctrl+Alt+F searches inside the files (with ripgrep when installed), showing the matching
   line and jumping to it in the inspector.
-- **Customisable shortcuts** (menu → Réglages → Raccourcis clavier…), with conflict checks.
+- **Options window** (Ctrl+,): general, appearance, scrolling, shortcuts and system settings,
+  applied at once.
+- **Customisable shortcuts** (Options → Raccourcis), with conflict checks.
 - **Batch rename** with templates (`{nom}`, `{ext}`, `{n}`, `{date}`, `{dossier}`). It works in
   two passes so names can be swapped, and rolls back on error.
 - **Archives.** Compress to zip, tar.gz, tar.xz or 7z. Extract zip and tar natively, other
@@ -102,6 +104,7 @@ QT_QPA_PLATFORM=offscreen python3 tests/test_fileops.py   # copy, move, trash, d
 QT_QPA_PLATFORM=offscreen python3 tests/test_behaviour.py # tabs, batch rename, index rules
 QT_QPA_PLATFORM=offscreen python3 tests/test_previews_search.py  # previews, search in contents
 QT_QPA_PLATFORM=offscreen python3 tests/test_shortcuts.py # shortcut editor
+QT_QPA_PLATFORM=offscreen python3 tests/test_options.py   # Options window, main menu
 ```
 
 The tests run headless in a temporary `HOME`. `test_app.py` uses fake `lsblk` and
@@ -126,6 +129,8 @@ src/kestrel/        the application (Python package)
   inspector.py      inspector / preview panel
   previews.py       code highlighting, PDF and audio previews
   shortcuts.py      customisable shortcuts and their editor
+  options.py        the Options window
+  opdialog.py       transfer window of file operations (speed, time left, pause)
   properties.py     properties dialog, "Open with", MIME associations
   devices.py        drives: lsblk, UDisks2 mount/unmount/eject/format
   archive.py        compression and extraction

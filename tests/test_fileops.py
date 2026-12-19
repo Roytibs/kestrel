@@ -65,6 +65,29 @@ g = op("copie 600 Mo", full_copy)
 check("copie complète identique", os.path.getsize(os.path.join(B, "gros.bin")) == 600 << 20)
 check(f"progression par octets ({len(set(prog))} valeurs distinctes)", len(set(prog)) > 20)
 check("interface fluide pendant la copie (< 100 ms)", g < 0.1)
+# 2b. fenêtre de transfert : débit, quantité, fichiers ; pause
+from kestrel.opdialog import FileOpDialog
+samples = []
+def paused_copy():
+    w.run_op("copy", [os.path.join(A, "gros.bin")], B)
+    wk = w._workers[-1][1]; wk.stats.connect(lambda st: samples.append((time.perf_counter(), st[0])))
+    paused_copy.wk = wk
+    def pause():
+        if wk._done_bytes > 100 << 20:
+            d = [x for x in w.findChildren(FileOpDialog)][-1]; paused_copy.dlg = d
+            d._toggle_pause(); paused_copy.at = wk._done_bytes
+            QTimer.singleShot(600, lambda: (setattr(paused_copy, "after", wk._done_bytes), d._toggle_pause()))
+        else:
+            QTimer.singleShot(5, pause)
+    QTimer.singleShot(5, pause)
+os.remove(os.path.join(B, "gros.bin"))
+op("copie avec pause", paused_copy)
+d = paused_copy.dlg
+check(f"pause : rien copié pendant 0,6 s ({(paused_copy.after - paused_copy.at) >> 20} Mo)",
+      paused_copy.after - paused_copy.at <= paused_copy.wk.CHUNK)
+check("fenêtre : quantité, débit et fichiers affichés", "sur 600" in d.amount.text() or "Mo sur" in d.amount.text())
+check(f"pourcentage affiché ({d.percent.text()})", d.percent.text().endswith(" %") and d.windowTitle().startswith(d.percent.text()))
+check(f"statistiques reçues en continu ({len(samples)})", len(samples) >= 3 and samples[-1][1] == 600 << 20)
 # 3. déplacement vers un autre disque (copie + suppression)
 g = op("déplacement entre disques", lambda: w.run_op("move", [os.path.join(B, "gros.bin")], other))
 check("déplacé entre disques", os.path.exists(os.path.join(other, "gros.bin")) and not os.path.exists(os.path.join(B, "gros.bin")))
@@ -92,12 +115,12 @@ QMessageBox.question = staticmethod(lambda *a, **k: (asked.append(1), QMessageBo
 g = op("corbeille refusée", lambda: w.run_op("trash", [ro]), lambda: not busy() and not os.path.exists(ro), timeout=10)
 check("corbeille refusée : question posée puis suppression définitive", bool(asked) and not os.path.exists(ro))
 # 7b. petite copie (plus courte que le délai d'affichage) : aucune fenêtre ne doit rester
-from PySide6.QtWidgets import QProgressDialog
+from kestrel.opdialog import FileOpDialog
 with open(os.path.join(A, "photo.jpg"), "wb") as fh:
     fh.write(os.urandom(1 << 20))
 op("petite copie", lambda: w.run_op("copy", [os.path.join(A, "photo.jpg")], B))
 run_until(lambda: False, 1.0)   # au-delà des 0,4 s du minuteur d'affichage
-stuck = [d for d in w.findChildren(QProgressDialog) if d.isVisible()]
+stuck = [d for d in w.findChildren(FileOpDialog) if d.isVisible()]
 check("petite copie : pas de fenêtre de progression restée ouverte", not stuck and os.path.exists(os.path.join(B, "photo.jpg")))
 # 8. menu contextuel sans attendre kdeconnect-cli
 t0 = time.perf_counter(); w._kdeconnect_devices(); dt = time.perf_counter() - t0

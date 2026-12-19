@@ -5,6 +5,23 @@ AppImages; their individual changes were not recorded. This history starts when 
 brought into a local repository.
 
 ## Unreleased
+- New transfer window for copies, moves, trash and delete (opdialog.py), instead of
+  QProgressDialog: what is copied where, the current file, amount done out of the total,
+  percentage (also in the window title), speed (averaged over 2 s), time left, file count, a graph of the recent speed, and Pause /
+  Resume and Cancel buttons. It still shows only after 0.4 s. FileOpWorker counts files and
+  sends these figures about 10 times a second (stats signal), and can pause between chunks.
+- Menus and command palette: actions that show a state have an on/off switch (view mode,
+  previews, hidden files, mixed sort, inspector, sidebar, tab lock, recursive and content
+  search), synced with the current tab before each menu opens. New "Affichage arbre" action
+  (Ctrl+4). "Dossiers d'abord / mélangés" is now "Mélanger dossiers et fichiers".
+- The main menu (⋮ button) is much shorter: new tab / window, reopen, "Go to", palette, split
+  view, inspector, sidebar, Options, about, quit. It uses the same searchable popup as the
+  context menu, so its on/off actions show their switch. Every command stays in the palette.
+- New Options window (menu → Options…, Ctrl+,), with categories: Général (hidden files, mixed
+  sort, previews), Apparence (theme, inspector position, title bar, GPU rendering), Défilement
+  (animation, speed, duration), Raccourcis, Système (rebuild the index, install / uninstall).
+  Settings apply at once through the same code as their actions; those needing a restart say
+  so. QMenus show the same switch for on/off actions and a radio button for exclusive choices.
 - Properties dialog: the tabs scroll instead of squeezing their rows (the media rows arrive
   after ffprobe and cut the full path in half), and paths (full path, location, link target)
   wrap anywhere in a read-only text field, since a long file name has no space to wrap at.
@@ -37,7 +54,7 @@ brought into a local repository.
   files containing the text with the matching line, case-insensitive unless the text has a
   capital letter. Uses ripgrep when installed, otherwise reads the files (binary files, files
   over 20 MB and the folders the index skips are left out). The inspector jumps to the match.
-- Customisable keyboard shortcuts (menu → Réglages → Raccourcis clavier…): every action, its
+- Customisable keyboard shortcuts (Options → Raccourcis, or the palette): every action, its
   shortcut and its other built-in ones, conflicts shown and refused, reset to defaults. Only
   the changed actions are stored. The tab menu shows the shortcuts actually set.
 - `app.py` split into modules: folderview, tabs, sidebar, pickers, pathbar, transition,

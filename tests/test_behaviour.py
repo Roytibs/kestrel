@@ -74,5 +74,14 @@ check("/dev, /proc et /run ne sont pas parcourus", skip_dir("/dev", "dev") and s
 check("/run/media est parcouru", not skip_dir("/run/media", "media"))
 check("la corbeille n'est pas parcourue", skip_dir(os.path.join(tmp, ".local/share/Trash"), "Trash")
       and skip_dir("/media/disque/.Trash-1000", ".Trash-1000"))
+# --- interrupteurs du menu : l'état affiché suit l'état réel
+v = w.view()
+v.set_level(10); wait(300); w.sync_action_states()
+check("menu : mode arbre coché, détails non", w.acts["treemode"].isChecked() and not w.acts["details"].isChecked())
+w.toggle_sidebar(False); v.set_locked(True); w.sync_action_states()
+check("menu : barre latérale décochée, onglet verrouillé coché",
+      not w.acts["sidebar"].isChecked() and w.acts["locktab"].isChecked())
+w.toggle_sidebar(True); v.set_locked(False); v.set_level(0); wait(300)
+
 print("TOUS LES TESTS OK" if not fails else "ÉCHEC")
 sys.exit(1 if fails else 0)

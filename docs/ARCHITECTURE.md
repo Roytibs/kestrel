@@ -181,6 +181,10 @@ annotations only, imported under `TYPE_CHECKING`.
 - **`previews.py`.** A small regex highlighter per language family (keywords, strings,
   numbers, comments, multi-line comments or strings), and the PDF and audio widgets.
 - **`shortcuts.py`.** Applies, stores and edits the customisable shortcuts.
+- **`options.py`.** The Options window: a category list and one scrolling page per category.
+  Each control calls the window's own toggle method (the one its action uses) and ticks the
+  action, so the menus, the palette and the window agree. `MainWindow.sync_action_states()`
+  ticks the on/off actions from the current state before any menu shows them.
 - **`properties.py`.** Properties dialog with General, Permissions, Checksums and Details tabs,
   each slow job in a thread.
   - `DesktopApp` and `all_apps()` parse `.desktop` files (XDG, Flatpak, Snap) and expand `Exec`

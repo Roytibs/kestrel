@@ -109,6 +109,8 @@ LINE = {
     "subfolders": '<path d="M4.5 4v11.5a2 2 0 0 0 2 2H10M4.5 8.5H10"/><rect x="11" y="5.5" width="9" height="6" rx="1.2"/>'
                   '<rect x="11" y="14.5" width="9" height="6" rx="1.2"/>',
     "text-search": '<path d="M4 6h12M4 10h8M4 14h5"/><circle cx="15.5" cy="15.5" r="3.5"/><path d="M18.2 18.2L21 21"/>',
+    "settings": '<circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7"/><circle cx="12" cy="12" r="6.2"/>',
+    "scroll": '<rect x="7" y="3" width="10" height="18" rx="5"/><path d="M12 7v3"/><path d="M9.5 15.5L12 18l2.5-2.5"/>',
     "keyboard": '<rect x="3" y="6.5" width="18" height="11" rx="2"/><path d="M7 10h.01M10 10h.01M13 10h.01M16 10h.01M8 14h8"/>',
     "play": '<path d="M8 5.5v13l10.5-6.5z" fill="@c"/>',
     "pause": '<rect x="7" y="5.5" width="3.5" height="13" rx="1" fill="@c"/><rect x="13.5" y="5.5" width="3.5" height="13" rx="1" fill="@c"/>',
@@ -231,6 +233,23 @@ def svg_path(name: str, color: str | None = None) -> str:
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" '
            f'stroke="{c}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{body}</svg>')
     return _write_svg(f"l-{name}-{c.strip('#')}", svg)
+
+
+def switch_svg(on: bool, track: str, knob: str) -> str:
+    """Path of a cached SVG on/off switch (28 x 16), for QMenu indicators."""
+    cx = 20 if on else 8
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 16" width="28" height="16">'
+           f'<rect x="0" y="0" width="28" height="16" rx="8" fill="{track}"/>'
+           f'<circle cx="{cx}" cy="8" r="6" fill="{knob}"/></svg>')
+    return _write_svg(f"switch-{int(on)}-{track.strip('#')}-{knob.strip('#')}", svg)
+
+
+def radio_svg(on: bool, acc: str, ring: str) -> str:
+    """Path of a cached SVG radio button (16 x 16), for exclusive QMenu choices."""
+    dot = f'<circle cx="8" cy="8" r="3.5" fill="{acc}"/>' if on else ""
+    svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">'
+           f'<circle cx="8" cy="8" r="6.5" fill="none" stroke="{acc if on else ring}" stroke-width="1.5"/>{dot}</svg>')
+    return _write_svg(f"radio-{int(on)}-{acc.strip('#')}-{ring.strip('#')}", svg)
 
 
 def ui_icon(name: str, color: str | None = None) -> QIcon:
@@ -1440,8 +1459,17 @@ class ActionDelegate(QStyledItemDelegate):
         """Return a thin height for separators and a normal one for actions."""
         return QSize(280, 9 if index.data(self.ROLE) is None else 32)
 
+    def _has_switches(self, model) -> bool:
+        """Whether any row of the menu has an on/off switch."""
+        for row in range(model.rowCount()):
+            a = model.index(row, 0).data(self.ROLE)
+            if a is not None and a.isCheckable():
+                return True
+        return False
+
     def paint(self, p, option, index):
-        """Paint a separator line or an action row with icon, label, shortcut chips and submenu arrow."""
+        """Paint a separator line or an action row with icon, label, shortcut chips, on/off
+        switch (checkable actions) and submenu arrow."""
         act = index.data(self.ROLE)
         r = option.rect
         p.save()
@@ -1463,6 +1491,18 @@ class ActionDelegate(QStyledItemDelegate):
         x_right = r.right() - 12
         f = p.font()
         small = QFontMetrics(f)
+        if act.isCheckable():   # on / off switch, File Pilot style
+            on = act.isChecked()
+            sw = QRectF(x_right - 28, r.center().y() - 8, 28, 16)
+            track = QColor(T["acc"]) if on else (QColor(255, 255, 255, 45) if sel and T["dark"] else QColor(T["border"]))
+            _rounded(p, sw, 8, fill=track)
+            knob = QColor("#ffffff") if on else QColor(T["seltext"] if sel else T["dim"])
+            p.setPen(Qt.NoPen)
+            p.setBrush(knob)
+            p.drawEllipse(QRectF(sw.right() - 14 if on else sw.left() + 2, sw.top() + 2, 12, 12))
+            x_right -= 28 + 10
+        elif self._has_switches(index.model()):
+            x_right -= 28 + 10   # keep the shortcut chips in one column
         chips = [s.toString() for s in act.shortcuts() if not s.isEmpty()]
         for sc in reversed(chips[:3]):
             w = small.horizontalAdvance(sc) + 14
@@ -1597,6 +1637,30 @@ def stylesheet() -> str:
     QMenu::item:selected {{ background: {t['sel']}; color: {sel_text}; }}
     QMenu::separator {{ height: 1px; background: {t['border']}; margin: 4px 8px; }}
     QMenu::icon {{ padding-left: 8px; }}
+    QCheckBox#switch::indicator {{ width: 34px; height: 20px; border: none; background: transparent; }}
+    QCheckBox#switch::indicator:checked {{ image: url({switch_svg(True, t['acc'], '#ffffff')});
+        border: none; background: transparent; }}
+    QCheckBox#switch::indicator:unchecked {{ image: url({switch_svg(False, t['border'], t['dim'])}); }}
+    #options QRadioButton {{ spacing: 8px; }}
+    #options QRadioButton::indicator {{ width: 16px; height: 16px; }}
+    #options QRadioButton::indicator:checked {{ image: url({radio_svg(True, t['acc'], t['dim'])}); }}
+    #options QRadioButton::indicator:unchecked {{ image: url({radio_svg(False, t['acc'], t['dim'])}); }}
+    #optionsCats {{ background: {t['side']}; border: none; border-right: 1px solid {t['border']}; padding: 10px 6px; }}
+    #optionsCats::item {{ padding: 0 10px; border-radius: 6px; }}
+    #optionsCats::item:selected {{ background: {t['sel']}; color: {sel_text}; }}
+    #fileopHeading {{ font-weight: 600; font-size: 11pt; }}
+    #fileopCurrent, #fileopDim {{ color: {t['dim']}; }}
+    #fileopPercent {{ color: {t['acc']}; font-weight: 600; font-size: 16pt; }}
+    #fileopSpeed {{ color: {t['acc']}; font-weight: 600; }}
+    #optionsTitle {{ font-size: 16pt; font-weight: 600; }}
+    #optionsHeading {{ color: {t['dim']}; font-weight: 600; }}
+    #optionsNote {{ color: {t['dim']}; }}
+    QMenu::indicator {{ width: 28px; height: 16px; padding-left: 8px; }}
+    QMenu::indicator:checked {{ image: url({switch_svg(True, t['acc'], '#ffffff')}); }}
+    QMenu::indicator:unchecked {{ image: url({switch_svg(False, t['border'], t['dim'])}); }}
+    QMenu::indicator:exclusive {{ width: 16px; height: 16px; padding-left: 10px; }}
+    QMenu::indicator:exclusive:checked {{ image: url({radio_svg(True, t['acc'], t['dim'])}); }}
+    QMenu::indicator:exclusive:unchecked {{ image: url({radio_svg(False, t['acc'], t['dim'])}); }}
     QMenu::right-arrow {{ image: url({svg_path('chev-right', t['dim'])}); width: 14px; height: 14px; }}
 
     QDialog, QMessageBox {{ background: {t['side']}; }}

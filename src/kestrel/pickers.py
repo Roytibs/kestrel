@@ -254,6 +254,9 @@ class ActionPopup(QFrame):
 
     def show_at(self, pos: QPoint, width=320):
         """Show the popup at pos, kept on screen and sized to its content."""
+        sync = getattr(self.parent(), "sync_action_states", None)
+        if sync is not None:
+            sync()   # ticks shown by the switches match the current state
         rows = sum(9 if self.list.item(i).data(ActionDelegate.ROLE) is None else 32 for i in range(self.list.count()))
         screen = QApplication.screenAt(pos) or QApplication.primaryScreen()
         avail = screen.availableGeometry()
