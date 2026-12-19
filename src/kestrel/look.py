@@ -7,7 +7,7 @@ from collections import OrderedDict
 
 from PySide6.QtCore import (QObject, QRect, QRectF, QRunnable, QSize,
                             QStandardPaths, Qt, QThreadPool, QTimer, Signal, Slot)
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QImage, QImageReader,
+from PySide6.QtGui import (QIconEngine, QColor, QFont, QFontMetrics, QIcon, QImage, QImageReader,
                            QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
@@ -31,7 +31,8 @@ def set_palette(dark: bool):
     """Switch the global theme palette T to dark or light and drop cached icons."""
     T.clear()
     T.update(DARK if dark else LIGHT)
-    _ICONS.clear()
+    _ITEM_CACHE.clear()
+    _SCALED.clear()
 
 
 # --------------------------------------------------------------------------
@@ -252,11 +253,61 @@ def radio_svg(on: bool, acc: str, ring: str) -> str:
     return _write_svg(f"radio-{int(on)}-{acc.strip('#')}-{ring.strip('#')}", svg)
 
 
+class _ThemedEngine(QIconEngine):
+    """Icon engine that draws, at each paint, the icon of the current theme: icons set on
+    buttons, actions and tabs follow a theme change made while Kestrel runs."""
+
+    def __init__(self, make):
+        super().__init__()
+        self.make = make   # () -> QIcon for the current theme (memoized by the caller)
+
+    def paint(self, painter, rect, mode, state):
+        self.make().paint(painter, rect, Qt.AlignCenter, mode, state)
+
+    def pixmap(self, size, mode, state):
+        return self.make().pixmap(size, mode, state)
+
+    def scaledPixmap(self, size, mode, state, scale):
+        return self.make().pixmap(size, scale, mode, state)
+
+    def actualSize(self, size, mode, state):
+        return self.make().actualSize(size, mode, state)
+
+    def availableSizes(self, mode, state):
+        return self.make().availableSizes(mode, state)
+
+    def isNull(self):
+        return False
+
+    def key(self):
+        return "kestrel-themed"
+
+    def clone(self):
+        return _ThemedEngine(self.make)
+
+
+_LIVE_KEYS = ("icon", "dim", "acc", "seltext", "text", "border")
+_FIXED: dict = {}
+
+
+def _fixed_ui_icon(name: str, color: str) -> QIcon:
+    key = (name, color)
+    if key not in _FIXED:
+        _FIXED[key] = QIcon(svg_path(name, color))
+    return _FIXED[key]
+
+
 def ui_icon(name: str, color: str | None = None) -> QIcon:
-    """Return a (memoized) QIcon for a line pictogram, tinted with the theme icon color by default."""
-    key = ("l", name, color or T["icon"])
+    """Return a (memoized) QIcon for a line pictogram, tinted with the theme icon color by default.
+    A color equal to a theme color (T["dim"], T["acc"]…) stays that theme color after a theme
+    change; another color is fixed."""
+    live = "icon" if color is None else next((k for k in _LIVE_KEYS if T.get(k) == color), None)
+    key = ("l", name, live or color)
     if key not in _ICONS:
-        _ICONS[key] = QIcon(svg_path(name, color))
+        if live:
+            _ICONS[key] = QIcon(_ThemedEngine(lambda n=name, k=live: _fixed_ui_icon(n, T[k])))
+        else:
+            _ICONS[key] = _fixed_ui_icon(name, color)
     return _ICONS[key]
 
 
@@ -371,8 +422,16 @@ def file_icon(ext: str) -> QIcon:
     cat = EXT_CAT.get(ext.lower(), "file")
     key = ("f", cat)
     if key not in _ICONS:
-        _ICONS[key] = QIcon(_write_svg(f"f2-{cat}-{'d' if T['dark'] else 'l'}", _file_svg(cat)))
+        _ICONS[key] = QIcon(_ThemedEngine(lambda c=cat: _file_icon_now(c)))
     return _ICONS[key]
+
+
+def _file_icon_now(cat: str) -> QIcon:
+    """The file-type icon for the current theme (plain pages are lighter in the dark theme)."""
+    key = (cat, bool(T["dark"]))
+    if key not in _FIXED:
+        _FIXED[key] = QIcon(_write_svg(f"f2-{cat}-{'d' if T['dark'] else 'l'}", _file_svg(cat)))
+    return _FIXED[key]
 
 
 def trash_full() -> bool:
@@ -480,6 +539,9 @@ class ThumbService(QObject):
         super().__init__()
         self.cache: OrderedDict[str, QPixmap | None] = OrderedDict()
         self.pending: set[str] = set()
+        # failed previews: path -> (file mtime when it failed, when it failed, last check); retried
+        # when the file changes (a photo still being copied) or after RETRY_AFTER seconds
+        self.failed: dict[str, tuple[float, float, float]] = {}
         self.limit = limit
         self.pool = QThreadPool()
         self.pool.setMaxThreadCount(max(2, min(4, (os.cpu_count() or 2) // 2)))
@@ -498,7 +560,10 @@ class ThumbService(QObject):
         """Return the cached preview pixmap (None if failed), or None after queueing a background load."""
         if path in self.cache:
             self.cache.move_to_end(path)
-            return self.cache[path]
+            pm = self.cache[path]
+            if pm is not None or not self._should_retry(path):
+                return pm
+            del self.cache[path]
         if path not in self.pending:
             self.pending.add(path)
             self.pool.start(_Job(lambda p=path: self._load(p)))
@@ -581,8 +646,29 @@ class ThumbService(QObject):
             pass
         return img
 
+    RETRY_AFTER = 120.0
+
+    def _should_retry(self, path: str) -> bool:
+        """A failed preview is retried if its file changed, or some time later (checked at most
+        every 3 s, as get() runs while painting)."""
+        info = self.failed.get(path)
+        if info is None:
+            return False
+        mtime, at, checked = info
+        now = time.monotonic()
+        if now - checked < 3.0:
+            return False
+        self.failed[path] = (mtime, at, now)
+        if now - at > self.RETRY_AFTER:
+            return True
+        try:
+            return os.stat(path).st_mtime != mtime
+        except OSError:
+            return False
+
     def _load(self, path):
-        """Load or generate a thumbnail (worker thread) and emit it to the GUI thread."""
+        """Load or generate a thumbnail (worker thread) and always emit a result to the GUI
+        thread, even on an unexpected error (else the path stayed "pending" for good)."""
         img = QImage()
         try:
             st = os.stat(path)
@@ -599,24 +685,42 @@ class ThumbService(QObject):
                         r.setScaledSize(sz.scaled(512, 512, Qt.KeepAspectRatio))
                     img = r.read()
                 if not img.isNull() and not path.startswith(thumb_dirs()):
-                    self._to_cache(path, st.st_mtime, st.st_size, img)
-        except OSError:
-            pass
-        self._loaded.emit(path, img)
+                    try:
+                        self._to_cache(path, st.st_mtime, st.st_size, img)
+                    except Exception:  # noqa: BLE001  (a cache write failure keeps the preview)
+                        pass
+        except Exception:  # noqa: BLE001
+            img = QImage()
+        finally:
+            self._loaded.emit(path, img)
 
     @Slot(str, QImage)
     def _on_loaded(self, path, img):
         """Store a loaded thumbnail in the LRU cache and notify listeners (GUI thread)."""
         self.pending.discard(path)
         self.cache[path] = QPixmap.fromImage(img) if not img.isNull() else None
+        if img.isNull():
+            try:
+                mtime = os.stat(path).st_mtime
+            except OSError:
+                mtime = 0.0
+            now = time.monotonic()
+            self.failed[path] = (mtime, now, now)
+            if len(self.failed) > self.limit:
+                del self.failed[next(iter(self.failed))]
+        else:
+            self.failed.pop(path, None)
         while len(self.cache) > self.limit:
             self.cache.popitem(last=False)
         self.ready.emit(path)
 
     def forget_under(self, folder: str):
         """Drop cached previews of files inside folder."""
-        for k in [k for k in self.cache if k.startswith(folder.rstrip("/") + "/")]:
+        prefix = folder.rstrip("/") + "/"
+        for k in [k for k in self.cache if k.startswith(prefix)]:
             del self.cache[k]
+        for k in [k for k in self.failed if k.startswith(prefix)]:
+            del self.failed[k]
 
 
 _SCALED: OrderedDict = OrderedDict()

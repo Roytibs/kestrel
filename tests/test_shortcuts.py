@@ -49,5 +49,19 @@ d._reset(); d._save()
 check("valeurs par défaut rétablies", w.acts["sidebar"].shortcut() == QKeySequence("Ctrl+B")
       and len(w.acts["up"].shortcuts()) == 2 and shortcuts.stored(w.settings) == {})
 
+# --- infobulles : elles citent le raccourci actuel, pas celui par défaut
+from PySide6.QtCore import QEvent as _QE, QPoint as _QP
+from PySide6.QtGui import QHelpEvent as _HE, QKeySequence as _KS
+def tip_of(btn):
+    QApplication.sendEvent(btn, _HE(_QE.ToolTip, _QP(2, 2), btn.mapToGlobal(_QP(2, 2))))
+    return btn.toolTip()
+b = w.view().b_back
+before = tip_of(b)
+w.acts["back"].setShortcuts([_KS("Ctrl+Alt+B")])
+after = tip_of(b)
+check(f"infobulle mise à jour ({before!r} → {after!r})", before != after and "B" in after.split("(")[-1])
+w.acts["back"].setShortcuts([])
+check("sans raccourci : pas de parenthèses", tip_of(b) == "Précédent")
+
 print("\nTOUS LES TESTS OK" if not fails else f"\nÉCHEC ({len(fails)})")
 sys.stdout.flush(); os._exit(0 if not fails else 1)

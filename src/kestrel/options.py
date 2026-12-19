@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLa
                                QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import look
+from .widgets import shortcut_text
 from .look import T, ui_icon
 
 if TYPE_CHECKING:
@@ -132,8 +133,7 @@ class OptionsDialog(QDialog):
         p = _Page("Apparence")
         p.heading("Thème")
         p.choice([("dark", "Sombre"), ("light", "Clair")], "dark" if s.value("dark", True, bool) else "light",
-                 lambda v: s.setValue("dark", v == "dark"))
-        p.note("Appliqué au prochain démarrage de Kestrel.")
+                 lambda v: win.set_theme(v == "dark"))
         p.heading("Inspecteur")
         p.choice([("right", "À droite"), ("bottom", "En bas")], win.inspector_pos, self._inspector_pos)
         p.heading("Fenêtre")
@@ -162,14 +162,16 @@ class OptionsDialog(QDialog):
         p = _Page("Raccourcis clavier")
         p.note("Chaque commande peut recevoir le raccourci de votre choix ; les conflits sont signalés.")
         p.button("Modifier les raccourcis…", "keyboard", win.edit_shortcuts)
-        p.note("Toutes les commandes et leurs raccourcis sont aussi dans la palette (Ctrl+Maj+P).")
+        p.note("Toutes les commandes et leurs raccourcis sont aussi dans la palette"
+               + (f" ({k})." if (k := shortcut_text(win.acts.get("palette"))) else "."))
         p.end()
         self._add(p, "Raccourcis", "keyboard")
 
         # --- Système
         p = _Page("Système")
         p.heading("Index « Aller à »")
-        p.note("Kestrel indexe votre dossier personnel et les disques montés pour « Aller à » (Ctrl+P).")
+        p.note("Kestrel indexe votre dossier personnel et les disques montés pour « Aller à »"
+               + (f" ({k})." if (k := shortcut_text(win.acts.get("goto"))) else "."))
         p.button("Reconstruire l'index", "refresh", win.reindex)
         p.heading("Intégration au bureau")
         p.button("Installer / intégrer au système…", "download", lambda: win.offer_install(force=True))

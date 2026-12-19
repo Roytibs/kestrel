@@ -41,13 +41,10 @@ Everything in the README's feature list is implemented and in daily use. The hea
 ## Known issues
 
 ### Behaviour
-- The theme, GPU rendering and native title bar settings only take effect after a restart.
-- With multiple items selected, the Permissions tab shows the first item's mode and applies it
-  to all of them. Folders and files are treated the same.
-- The tab drag MIME data only contains pane and index numbers. A tab dropped from another
-  Kestrel window would be read incorrectly.
-- Some tooltips and messages that name a shortcut keep the default one after it is changed
-  (the menus and the palette show the real one).
+- GPU rendering and the native title bar only take effect after a restart (the theme changes
+  at once). Other open Kestrel windows (separate processes) keep their theme until restarted.
+- A few transient dialogs (Properties, shortcut editor) take their colors when opened, so one
+  left open across a theme change keeps the old ones.
 
 ### Possible UI freezes
 - Folders of tens of thousands of entries can still freeze the UI for up to ~0.5 s while the
@@ -61,8 +58,6 @@ Everything in the README's feature list is implemented and in daily use. The hea
 
 ### Code health
 - `folderview.py` (~1,500 lines) and `app.py` (~1,600, mostly `MainWindow`) are still large.
-- Thumbnail jobs ignore unexpected exceptions, so such a file stays "pending" forever.
-  Failed thumbnails are never retried during a session.
 - `devices.py` and `archive.py` import `properties.clean_env` lazily. That helper belongs in
   `core.py`.
 - Tar extraction uses `filter="data"`, which needs Python 3.12+ (or a recent 3.8–3.11

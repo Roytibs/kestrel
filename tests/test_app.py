@@ -209,7 +209,8 @@ w.acts['split'].setChecked(False); w.toggle_split(False); pump(0.2)
 p0 = w.panes[0]; p0.new_tab(os.path.join(tmp, "Documents")); pump(0.3)
 host = w.panes_host
 _Cur.setPos(host.mapToGlobal(_P(host.width() - 20, host.height() // 3)))
-md = _MD(); md.setData(K.TAB_MIME, f"0:{p0.count() - 1}".encode())
+from kestrel.tabs import tab_payload, TAB_DROP
+md = _MD(); md.setData(K.TAB_MIME, tab_payload(w, 0, p0.count() - 1, p0.widget(p0.count() - 1).current))
 ev = QDragEnterEvent(_P(host.width() - 20, 50), Qt.MoveAction, md, Qt.LeftButton, Qt.NoModifier)
 w.eventFilter(host, ev)
 zone_ok = w._drop_zone == "right"
@@ -217,6 +218,20 @@ ev2 = QDropEvent(_PF(host.width() - 20, 50), Qt.MoveAction, md, Qt.LeftButton, Q
 w.eventFilter(host, ev2); pump(0.4)
 print("dépôt à droite :", zone_ok, w.panes[1].isVisible(), [x.current.rsplit('/',1)[-1] for x in w.panes[1].views()])
 assert zone_ok and w.panes[1].isVisible() and w.panes_split.orientation() == Qt.Horizontal
+# onglet venu d'une autre fenêtre Kestrel (autre processus) : son dossier s'ouvre ici
+import json as _json
+n1 = w.panes[1].count()
+fmd = _MD(); fmd.setData(K.TAB_MIME, _json.dumps({"pid": os.getpid() + 1, "win": 1, "pane": 0, "tab": 5,
+                                                  "path": os.path.join(tmp, "Images")}).encode())
+_Cur.setPos(w.panes[1].mapToGlobal(_P(w.panes[1].width() // 2, w.panes[1].height() // 2)))
+hp = host.mapFromGlobal(_Cur.pos())
+w.eventFilter(host, QDragEnterEvent(hp, Qt.MoveAction, fmd, Qt.LeftButton, Qt.NoModifier))
+fev = QDropEvent(_PF(hp), Qt.MoveAction, fmd, Qt.LeftButton, Qt.NoModifier)
+TAB_DROP["local"] = False
+w.eventFilter(host, fev); pump(0.3)
+print("onglet d'une autre fenêtre :", [x.current.rsplit('/',1)[-1] for x in w.panes[1].views()])
+assert w.panes[1].count() == n1 + 1 and w.panes[1].views()[-1].current.endswith("Images")
+assert fev.dropAction() == Qt.MoveAction and not TAB_DROP["local"], "la source doit fermer son onglet"
 # ===== Propriétés
 from kestrel.properties import PropertiesDialog
 import hashlib, stat as _st

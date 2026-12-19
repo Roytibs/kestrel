@@ -53,7 +53,11 @@ a = page("Apparence")
 radio(a, "En bas").setChecked(True); wait(100)
 check("inspecteur en bas", w.inspector_pos == "bottom")
 radio(a, "Clair").setChecked(True); wait(50)
-check("thème clair enregistré (au prochain démarrage)", w.settings.value("dark", True, bool) is False)
+from kestrel import look as _look
+check("thème clair enregistré et appliqué tout de suite", w.settings.value("dark", True, bool) is False
+      and not _look.T["dark"] and QApplication.instance().palette().base().color().name() == _look.T["base"])
+w.set_theme(True)
+check("retour au thème sombre", _look.T["dark"])
 s = page("Défilement")
 radio(s, "Rapide").setChecked(True); wait(50)
 check("vitesse rapide : réglage, valeur et action", w.settings.value("scrollSpeed") == "fast"

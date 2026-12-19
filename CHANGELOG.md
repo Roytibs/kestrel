@@ -5,6 +5,18 @@ AppImages; their individual changes were not recorded. This history starts when 
 brought into a local repository.
 
 ## Unreleased
+- The theme changes at once (Options → Apparence, or the palette), without a restart: icons
+  are drawn by an engine that follows the current theme (look._ThemedEngine).
+- Properties of several items: the Permissions tab shows "Mixte (inchangé)" where they differ
+  and changes only what is chosen, each item from its own bits; folders and files can be
+  mixed (a choice is translated for each), the executable box is tri-state, and recursive
+  changes keep the executable bit of files inside folders. Ownership lists every owner.
+- A failed preview no longer stays "pending" after an unexpected error, and is tried again
+  when its file changes (a photo still being copied) or two minutes later.
+- A tab dragged to another Kestrel window opens there and closes in the first window
+  (the drag carries the folder; it carried only pane and tab numbers).
+- Tooltips quote the current shortcut of their action, not the default one; so do the About
+  box and the Options window.
 - New transfer window for copies, moves, trash and delete (opdialog.py), instead of
   QProgressDialog: what is copied where, the current file, amount done out of the total,
   percentage (also in the window title), speed (averaged over 2 s), time left, file count, a graph of the recent speed, and Pause /
@@ -20,8 +32,8 @@ brought into a local repository.
 - New Options window (menu → Options…, Ctrl+,), with categories: Général (hidden files, mixed
   sort, previews), Apparence (theme, inspector position, title bar, GPU rendering), Défilement
   (animation, speed, duration), Raccourcis, Système (rebuild the index, install / uninstall).
-  Settings apply at once through the same code as their actions; those needing a restart say
-  so. QMenus show the same switch for on/off actions and a radio button for exclusive choices.
+  Settings apply at once through the same code as their actions; the title bar and GPU
+  rendering say they need a restart. QMenus show the same switch for on/off actions and a radio button for exclusive choices.
 - Properties dialog: the tabs scroll instead of squeezing their rows (the media rows arrive
   after ffprobe and cut the full path in half), and paths (full path, location, link target)
   wrap anywhere in a read-only text field, since a long file name has no space to wrap at.

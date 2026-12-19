@@ -1,6 +1,8 @@
 """Kestrel — a pane: tab bar of folder views, tab drag and drop, closed-tab memory."""
 from __future__ import annotations
 
+import os
+
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QMimeData, QPoint, QSize, Qt, QTimer, Signal
@@ -22,6 +24,25 @@ if TYPE_CHECKING:
 # Panneau d'onglets (un « pane »)
 # --------------------------------------------------------------------------
 TAB_MIME = "application/x-kestrel-tab"
+# set by a drop handled in this process, so the source tells a local move from one into
+# another Kestrel process (separate windows are separate processes)
+TAB_DROP = {"local": False}
+
+
+def tab_payload(win, pane_index: int, tab: int, path: str) -> bytes:
+    """The dragged tab: process, window, pane, index and folder (for another process)."""
+    import json
+    return json.dumps({"pid": os.getpid(), "win": id(win), "pane": pane_index,
+                       "tab": tab, "path": path}).encode()
+
+
+def read_tab_payload(data) -> dict | None:
+    import json
+    try:
+        d = json.loads(bytes(data).decode())
+        return d if isinstance(d, dict) and "pane" in d else None
+    except (ValueError, UnicodeDecodeError):
+        return None
 
 
 
@@ -325,14 +346,20 @@ class Pane(QWidget):
         self._synthetic = False
         drag = QDrag(self.bar)
         md = QMimeData()
-        md.setData(TAB_MIME, f"{self.pane_index}:{i}".encode())
+        v = self.widget(i)
+        md.setData(TAB_MIME, tab_payload(self.win, self.pane_index, i, v.current if v else ""))
         drag.setMimeData(md)
         r = self.bar.tabRect(i)
         if r.isValid():
             drag.setPixmap(self.bar.grab(r))
             drag.setHotSpot(QPoint(r.width() // 2, r.height() // 2))
-        drag.exec(Qt.MoveAction)
+        TAB_DROP["local"] = False
+        result = drag.exec(Qt.MoveAction)
         self.win.drop_overlay.hide()
+        # taken by a Kestrel window of another process (it opened the folder): the tab moved
+        if result == Qt.MoveAction and not TAB_DROP["local"] and v is not None and self.indexOf(v) >= 0:
+            if self.count() > 1:
+                self.close_tab(self.indexOf(v), force=True)
 
     def eventFilter(self, obj, ev):
         """Handle header mouse input: tab drag start, middle-click close/new tab,

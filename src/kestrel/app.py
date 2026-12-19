@@ -35,8 +35,8 @@ from .look import T, ActionDelegate, SidebarDelegate, services, ui_icon  # noqa:
 from .folderview import FolderView
 from .pickers import ActionPopup, CommandPalette, GoToPicker
 from .sidebar import Sidebar
-from .tabs import Pane, TAB_MIME
-from .widgets import DropOverlay, WindowControls, WindowCorners, empty_icons, tool_button
+from .tabs import Pane, TAB_DROP, TAB_MIME, read_tab_payload
+from .widgets import DropOverlay, WindowControls, WindowCorners, empty_icons, shortcut_text, tool_button
 from .folderview import FolderProxy  # noqa: F401  (reached through kestrel.app by the tests)
 
 
@@ -94,8 +94,8 @@ class MainWindow(QMainWindow):
         self.sidebar = Sidebar(self)
         self.sidebar.navigate.connect(self._sidebar_nav)
         self.sidebar.b_collapse.clicked.connect(lambda: self.toggle_sidebar(False))
-        self.b_expand = tool_button("sidebar", "Afficher la barre latérale (Ctrl+B)",
-                                    lambda: self.toggle_sidebar(True), 17)
+        self.b_expand = tool_button("sidebar", "Afficher la barre latérale",
+                                    lambda: self.toggle_sidebar(True), 17, action="sidebar")
         self.b_expand.setFixedSize(40, 38)
         self.b_expand.hide()
 
@@ -277,8 +277,22 @@ class MainWindow(QMainWindow):
             return True
         if t == QEvent.Drop:
             self.drop_overlay.hide()
-            src_pane, i = (int(x) for x in bytes(md.data(TAB_MIME)).decode().split(":"))
+            info = read_tab_payload(md.data(TAB_MIME))
             zone = self._drop_zone
+            if info is None or zone is None:
+                ev.ignore()
+                return True
+            src_win = None
+            if info["pid"] == os.getpid():
+                src_win = next((w for w in QApplication.topLevelWidgets()
+                                if isinstance(w, MainWindow) and id(w) == info["win"]), None)
+            if src_win is None or src_win is not self:
+                self._take_foreign_tab(src_win, info, zone)
+                ev.setDropAction(Qt.MoveAction)
+                ev.accept()
+                return True
+            TAB_DROP["local"] = True
+            src_pane, i = info["pane"], info["tab"]
             src = self.panes[src_pane]
             if zone in ("right", "bottom"):
                 self.split_to(Qt.Horizontal if zone == "right" else Qt.Vertical, move_from=(src, i))
@@ -287,6 +301,27 @@ class MainWindow(QMainWindow):
             ev.acceptProposedAction()
             return True
         return False
+
+    def _take_foreign_tab(self, src_win, info: dict, zone):
+        """A tab dropped from another Kestrel window: open its folder here (in the pane or the
+        split it was dropped on). From this process the source tab is closed here; from
+        another process the source closes it when the drop reports a move."""
+        path = info.get("path") or ""
+        if not os.path.isdir(path):
+            return
+        if zone in ("right", "bottom"):
+            self.split_to(Qt.Horizontal if zone == "right" else Qt.Vertical)
+            dst = self.panes[1]
+        else:
+            dst = zone[1] if isinstance(zone, tuple) else self.active_pane
+        dst.new_tab(path, focus=True)
+        self.set_active_pane(dst)
+        if src_win is not None:   # same process, other window
+            TAB_DROP["local"] = True
+            src = src_win.panes[info["pane"]]
+            if 0 <= info["tab"] < src.count() and src.count() > 1:
+                src.close_tab(info["tab"], force=True)
+        self.activateWindow()
 
     def move_tab_to_pane(self, src: Pane, i: int, dst):
         """Move tab i of src to dst (the other pane if None, opening the split if needed)."""
@@ -1427,10 +1462,24 @@ class MainWindow(QMainWindow):
         self.toast("Reconstruction de l'index…")
 
     def toggle_theme(self):
-        """Switch between light and dark theme (applied on next start)."""
-        dark = not self.settings.value("dark", True, bool)
+        """Switch between the light and dark theme, at once."""
+        self.set_theme(not self.settings.value("dark", True, bool))
+
+    def set_theme(self, dark: bool):
+        """Apply the light or dark theme now and remember it. Icons follow by themselves
+        (look._ThemedEngine); colors kept by widgets or models are refreshed here."""
         self.settings.setValue("dark", dark)
-        QMessageBox.information(self, APP_NAME, "Le nouveau thème sera appliqué au prochain démarrage de Kestrel.")
+        if bool(look.T.get("dark")) == dark:
+            return
+        apply_theme(QApplication.instance(), dark)
+        for pane in self.panes:
+            for v in pane.views():
+                v.proxy._dim = None
+                for view in (v.tree, v.listv, v.grid):
+                    view.viewport().update()
+        self.preview.viewer.setBackgroundBrush(QColor(T["base"]))
+        for w in QApplication.allWidgets():
+            w.update()
 
     def toggle_scroll_debug(self, on):
         """Toggle scroll diagnostics shown as toasts."""
@@ -1502,9 +1551,12 @@ class MainWindow(QMainWindow):
         QMessageBox.about(self, APP_NAME,
                           f"<h3>{APP_NAME} {APP_VERSION}</h3>" + sys_line +
                           "<p>Explorateur de fichiers rapide pour Linux, inspiré de l'ergonomie de File Pilot.</p>"
-                          "<p><b>Ctrl+P</b> Aller à · <b>Ctrl+Shift+P</b> palette · <b>Ctrl+\\</b> vue scindée · "
-                          "<b>F3</b> aperçu · <b>Ctrl+B</b> barre latérale · <b>Ctrl+Shift+R</b> renommage par lot · "
-                          "<b>Ctrl+molette</b> taille des vignettes · tapez pour filtrer.</p>")
+                          "<p>" + " · ".join(f"<b>{shortcut_text(self.acts[k])}</b> {lbl}" for k, lbl in (
+                              ("goto", "Aller à"), ("palette", "palette"), ("split", "vue scindée"),
+                              ("preview", "inspecteur"), ("sidebar", "barre latérale"),
+                              ("batch", "renommage par lot"), ("options", "options"))
+                              if shortcut_text(self.acts[k]))
+                          + " · <b>Ctrl+molette</b> taille des vignettes · tapez pour filtrer.</p>")
 
     def closeEvent(self, ev):
         """Save the session (tabs, panels, bookmarks, recents, geometry) on close."""

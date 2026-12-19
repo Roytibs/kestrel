@@ -772,60 +772,87 @@ class PropertiesDialog(QDialog):
 
     # ----- Droits d'accès
     def _perms(self):
-        """Build the Permissions tab: owner/group/other access, executable flag, ownership."""
+        """Build the Permissions tab: owner/group/other access, executable flag, ownership.
+
+        With several items, each class shows the common choice or "Mixte (inchangé)", which
+        leaves every item's own bits alone; folders and files may be mixed (a choice is
+        translated for each: "Lecture seule" is r-- on a file, r-x on a folder). The
+        executable box is tri-state when the files differ."""
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(18, 18, 18, 18)
-        st = self.st
-        mode = st.st_mode if st else 0
-        self.perm_opts = DIR_PERMS if self.is_dir else FILE_PERMS
+        self.perm_targets = []   # (path, lstat, is_dir), symlinks left out
+        for p in self.paths:
+            try:
+                st = os.lstat(p)
+            except OSError:
+                continue
+            if not stat.S_ISLNK(st.st_mode):
+                self.perm_targets.append((p, st, stat.S_ISDIR(st.st_mode)))
+        kinds = {d for _, _, d in self.perm_targets}
+        self.any_dir, self.any_file = True in kinds, False in kinds
+        self.perm_opts = DIR_PERMS if kinds == {True} else FILE_PERMS
         grid = QGridLayout()
         grid.setHorizontalSpacing(14)
         grid.setVerticalSpacing(10)
-        title = QLabel("<b>Droits d'accès</b>")
-        lay.addWidget(title)
+        lay.addWidget(QLabel("<b>Droits d'accès</b>"))
         self.perm_boxes = []
         for r, (label, shift) in enumerate((("Propriétaire", 6), ("Groupe", 3), ("Autres", 0))):
-            bits = (mode >> shift) & 7
             cb = QComboBox()
             for text, val in self.perm_opts:
                 cb.addItem(text, val)
-            norm = bits if self.is_dir else bits & 6
-            idx = next((i for i, (_, v) in enumerate(self.perm_opts) if v == norm), -1)
-            if idx < 0:
-                cb.addItem(f"Particulier ({self._rwx(bits)})", -1)
+            # each item's bits, in the options' terms (x of a file is the separate box)
+            vals = {self._as_choice((st.st_mode >> shift) & 7, is_dir) for _, st, is_dir in self.perm_targets}
+            raw = {(st.st_mode >> shift) & 7 for _, st, _ in self.perm_targets}
+            idx = -1
+            if len(vals) == 1:
+                v = next(iter(vals))
+                idx = next((i for i, (_, ov) in enumerate(self.perm_opts) if ov == v), -1)
+                if idx < 0:
+                    cb.addItem(f"Particulier ({self._rwx(next(iter(raw)))})", -1)
+                    idx = cb.count() - 1
+            elif vals:
+                cb.addItem("Mixte (inchangé)", -1)
                 idx = cb.count() - 1
-            cb.setCurrentIndex(idx)
+            cb.setCurrentIndex(max(0, idx))
             k = QLabel(label + " :")
             k.setObjectName("infoKey")
             grid.addWidget(k, r, 0, Qt.AlignRight)
             grid.addWidget(cb, r, 1)
             self.perm_boxes.append((cb, shift))
         lay.addLayout(grid)
-        self.exec_cb = QCheckBox("Est exécutable")
-        self.exec_cb.setChecked(bool(mode & 0o100))
-        self.exec_cb.setVisible(not self.is_dir)
+        self.exec_cb = QCheckBox("Est exécutable" if self.single or not self.any_dir else "Fichiers exécutables")
+        execs = {bool(st.st_mode & 0o100) for _, st, d in self.perm_targets if not d}
+        if len(execs) > 1:
+            self.exec_cb.setTristate(True)
+            self.exec_cb.setCheckState(Qt.PartiallyChecked)
+            self.exec_cb.setToolTip("État intermédiaire : chaque fichier garde le sien")
+        else:
+            self.exec_cb.setChecked(execs == {True})
+        self.exec_cb.setVisible(self.any_file)
+        self._exec_initial = self.exec_cb.checkState()
         lay.addWidget(self.exec_cb)
-        self.recursive_cb = QCheckBox("Appliquer aussi au contenu du dossier")
-        self.recursive_cb.setVisible(self.is_dir)
+        self.recursive_cb = QCheckBox("Appliquer aussi au contenu du dossier" if self.single
+                                      else "Appliquer aussi au contenu des dossiers")
+        self.recursive_cb.setVisible(self.any_dir)
         lay.addWidget(self.recursive_cb)
         lay.addSpacing(14)
         lay.addWidget(QLabel("<b>Propriété</b>"))
         og = QGridLayout()
         og.setHorizontalSpacing(14)
         og.setVerticalSpacing(10)
-        try:
-            owner = pwd.getpwuid(st.st_uid).pw_name if st else "?"
-        except KeyError:
-            owner = str(st.st_uid)
-        try:
-            group = grp.getgrgid(st.st_gid).gr_name if st else "?"
-        except KeyError:
-            group = str(st.st_gid)
+
+        def name_of(get, ident):
+            try:
+                return get(ident)
+            except KeyError:
+                return str(ident)
+        owners = {name_of(lambda u: pwd.getpwuid(u).pw_name, st.st_uid) for _, st, _ in self.perm_targets}
+        groups = {name_of(lambda g: grp.getgrgid(g).gr_name, st.st_gid) for _, st, _ in self.perm_targets}
         k1 = QLabel("Utilisateur :")
         k1.setObjectName("infoKey")
         og.addWidget(k1, 0, 0, Qt.AlignRight)
-        og.addWidget(QLabel(owner), 0, 1)
+        og.addWidget(QLabel(", ".join(sorted(owners)) or "?"), 0, 1)
         k2 = QLabel("Groupe :")
         k2.setObjectName("infoKey")
         self.group_cb = QComboBox()
@@ -835,11 +862,16 @@ class PropertiesDialog(QDialog):
                 names.append(grp.getgrgid(gid).gr_name)
             except KeyError:
                 pass
-        if group not in names:
-            names.insert(0, group)
+        self.group_mixed = len(groups) > 1
+        if self.group_mixed:
+            names.insert(0, self.MIXED_GROUP)
+        elif groups and next(iter(groups)) not in names:
+            names.insert(0, next(iter(groups)))
         self.group_cb.addItems(names)
-        self.group_cb.setCurrentText(group)
-        self.group_cb.setEnabled(st is not None and st.st_uid == os.getuid())
+        self.group_cb.setCurrentText(self.MIXED_GROUP if self.group_mixed else next(iter(groups), ""))
+        mine = bool(self.perm_targets) and all(st.st_uid == os.getuid() or os.getuid() == 0
+                                               for _, st, _ in self.perm_targets)
+        self.group_cb.setEnabled(mine)
         og.addWidget(k2, 1, 0, Qt.AlignRight)
         og.addWidget(self.group_cb, 1, 1)
         og.setColumnStretch(1, 1)
@@ -849,48 +881,81 @@ class PropertiesDialog(QDialog):
         self.mode_lbl.setObjectName("infoKey")
         lay.addWidget(self.mode_lbl)
         lay.addStretch(1)
-        mine = st is not None and (st.st_uid == os.getuid() or os.getuid() == 0)
         for cb, _ in self.perm_boxes:
             cb.setEnabled(mine)
             cb.currentIndexChanged.connect(self._update_mode_lbl)
         self.exec_cb.setEnabled(mine)
-        self.exec_cb.toggled.connect(self._update_mode_lbl)
+        self.exec_cb.stateChanged.connect(self._update_mode_lbl)
         if not mine:
-            note = QLabel("Vous n'êtes pas le propriétaire : les droits ne peuvent pas être modifiés.")
+            note = QLabel("Vous n'êtes pas le propriétaire : les droits ne peuvent pas être modifiés."
+                          if self.single else "Certains éléments ne vous appartiennent pas : "
+                          "les droits ne peuvent pas être modifiés.")
             note.setObjectName("infoKey")
+            note.setWordWrap(True)
             lay.insertWidget(lay.count() - 1, note)
         self._update_mode_lbl()
         return w
+
+    MIXED_GROUP = "(groupes variés : inchangé)"
+
+    @staticmethod
+    def _as_choice(bits: int, is_dir: bool) -> int:
+        """A class's 3 bits as the option value: folders keep rwx, files drop x (own box)."""
+        return bits if is_dir else bits & 6
+
+    @staticmethod
+    def _for_kind(val: int, is_dir: bool) -> int:
+        """An option value for an item of the other kind: r/rw on a folder also opens it (x);
+        a folder value on a file drops x."""
+        if is_dir:
+            return val | 1 if val & 4 else val
+        return val & 6
 
     @staticmethod
     def _rwx(b):
         """Return the rwx string for a 3-bit permission value."""
         return ("r" if b & 4 else "-") + ("w" if b & 2 else "-") + ("x" if b & 1 else "-")
 
-    def _new_mode(self) -> int | None:
-        """Return the permission bits resulting from the current UI choices."""
-        if not self.st:
-            return None
-        mode = stat.S_IMODE(self.st.st_mode)
+    def _mode_for(self, st, is_dir: bool, inside: bool = False) -> int:
+        """The permission bits one item gets from the current choices (its own where unchanged).
+        The executable box acts only once changed, and never on the files inside folders."""
+        mode = stat.S_IMODE(st.st_mode)
+        state = self.exec_cb.checkState()
+        if inside or not self.any_file or state == self._exec_initial:
+            state = Qt.PartiallyChecked   # keep each file's own x bits
         for cb, shift in self.perm_boxes:
             val = cb.currentData()
             if val == -1:
                 continue
-            bits = val
-            if not self.is_dir:
-                bits = val | (1 if (self.exec_cb.isChecked() and val & 4) else 0)
+            bits = self._for_kind(val, is_dir)
+            if not is_dir:
+                old_x = (mode >> shift) & 1
+                x = 0 if not val & 4 else 1 if state == Qt.Checked else 0 if state == Qt.Unchecked else old_x
+                bits |= x
             mode = (mode & ~(7 << shift)) | (bits << shift)
-        if not self.is_dir and self.exec_cb.isChecked():
-            mode |= 0o100
-        if not self.is_dir and not self.exec_cb.isChecked():
-            mode &= ~0o111
+        if not is_dir:
+            if state == Qt.Checked:
+                mode |= 0o100
+                mode |= (mode & 0o044) >> 2   # x where it can be read
+            elif state == Qt.Unchecked:
+                mode &= ~0o111
         return mode
 
+    def _new_mode(self) -> int | None:
+        """The resulting bits when every item ends up with the same ones, else None."""
+        modes = {self._mode_for(st, d) for _, st, d in self.perm_targets}
+        return next(iter(modes)) if len(modes) == 1 else None
+
     def _update_mode_lbl(self):
-        """Show the resulting symbolic and octal mode."""
+        """Show the resulting symbolic and octal mode (or that it varies)."""
+        if not self.perm_targets:
+            return
         m = self._new_mode()
-        if m is not None:
-            self.mode_lbl.setText(f"Mode : {stat.filemode((self.st.st_mode & ~0o7777) | m)}   ({m:04o})")
+        if m is None:
+            self.mode_lbl.setText("Mode : variable selon les éléments")
+        else:
+            _, st, _ = self.perm_targets[0]
+            self.mode_lbl.setText(f"Mode : {stat.filemode((st.st_mode & ~0o7777) | m)}   ({m:04o})")
 
     # ----- Sommes de contrôle
     def _checksums(self):
@@ -1114,37 +1179,38 @@ class PropertiesDialog(QDialog):
     def _apply(self):
         """Apply permission, group and name changes, report errors, and close."""
         errors = []
-        # droits
-        new = self._new_mode()
-        if new is not None and self.st and new != stat.S_IMODE(self.st.st_mode):
-            targets = list(self.paths)
-            for p in targets:
-                if os.path.islink(p):
-                    continue
+        # droits : each item from its own bits
+        for p, st, is_dir in self.perm_targets:
+            new = self._mode_for(st, is_dir)
+            if new != stat.S_IMODE(st.st_mode):
                 try:
                     os.chmod(p, new)
                 except OSError as e:
                     errors.append(f"{os.path.basename(p)} : {e}")
-            if self.is_dir and self.recursive_cb.isChecked():
-                for root, ds, fs in os.walk(self.path):
+            if is_dir and self.recursive_cb.isChecked():
+                for root, ds, fs in os.walk(p):
                     for d in ds:
+                        dp = os.path.join(root, d)
                         try:
-                            os.chmod(os.path.join(root, d), new)
+                            dst = os.lstat(dp)
+                            if not stat.S_ISLNK(dst.st_mode):
+                                os.chmod(dp, self._mode_for(dst, True))
                         except OSError as e:
                             errors.append(f"{d} : {e}")
                     for f in fs:
-                        p = os.path.join(root, f)
+                        fp = os.path.join(root, f)
                         try:
-                            cur = stat.S_IMODE(os.lstat(p).st_mode)
-                            os.chmod(p, (new & 0o666) | (cur & 0o111 & ((new & 0o444) >> 2)))
+                            fst = os.lstat(fp)
+                            if not stat.S_ISLNK(fst.st_mode):
+                                os.chmod(fp, self._mode_for(fst, False, inside=True))
                         except OSError as e:
                             errors.append(f"{f} : {e}")
         # groupe
-        if self.st and self.group_cb.isEnabled():
+        if self.group_cb.isEnabled() and self.group_cb.currentText() != self.MIXED_GROUP:
             try:
                 gid = grp.getgrnam(self.group_cb.currentText()).gr_gid
-                if gid != self.st.st_gid:
-                    for p in self.paths:
+                for p, st, _ in self.perm_targets:
+                    if gid != st.st_gid:
                         os.chown(p, -1, gid, follow_symlinks=False)
             except (KeyError, OSError) as e:
                 errors.append(f"Groupe : {e}")

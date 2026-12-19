@@ -83,5 +83,36 @@ check("menu : barre latérale décochée, onglet verrouillé coché",
       not w.acts["sidebar"].isChecked() and w.acts["locktab"].isChecked())
 w.toggle_sidebar(True); v.set_locked(False); v.set_level(0); wait(300)
 
+# --- droits d'accès sur plusieurs éléments
+import stat as _st
+from kestrel.properties import PropertiesDialog
+P = os.path.join(tmp, "perms"); os.makedirs(os.path.join(P, "dossier"))
+def mk(name, mode):
+    f = os.path.join(P, name); open(f, "w").close(); os.chmod(f, mode); return f
+def mode(p): return _st.S_IMODE(os.lstat(p).st_mode)
+def choose(d, cls, text):
+    cb = d.perm_boxes[cls][0]; cb.setCurrentIndex(cb.findText(text))
+script = mk("dossier/script.sh", 0o755)
+f1, f2, f3 = mk("a.txt", 0o644), mk("b.txt", 0o600), mk("c.sh", 0o744)
+dd = os.path.join(P, "dossier"); os.chmod(dd, 0o755)
+
+d = PropertiesDialog(w, [f3]); d._apply(); wait(50)
+check("un fichier inchangé garde ses droits (0744)", mode(f3) == 0o744)
+d = PropertiesDialog(w, [f1, f2])
+check("droits différents : « Mixte (inchangé) »", d.perm_boxes[1][0].currentText() == "Mixte (inchangé)"
+      and d.perm_boxes[0][0].currentText() == "Lecture et écriture")
+choose(d, 2, "Lecture seule"); d._apply(); wait(50)
+check("chaque fichier part de ses propres droits (0644, 0604)", (mode(f1), mode(f2)) == (0o644, 0o604))
+d = PropertiesDialog(w, [dd, f2])
+choose(d, 1, "Lecture seule"); d._apply(); wait(50)
+check("dossier et fichier mélangés : r-x pour le dossier, r-- pour le fichier",
+      (mode(dd), mode(f2)) == (0o755, 0o644))
+d = PropertiesDialog(w, [f3, f1])
+check("exécutable : case à trois états", d.exec_cb.checkState() == Qt.PartiallyChecked)
+choose(d, 2, "Interdit"); d._apply(); wait(50)
+check("état intermédiaire : chacun garde son x (0740, 0640)", (mode(f3), mode(f1)) == (0o740, 0o640))
+d = PropertiesDialog(w, [dd]); choose(d, 2, "Interdit"); d.recursive_cb.setChecked(True); d._apply(); wait(50)
+check("récursif : le script du dossier reste exécutable (0750)", mode(script) == 0o750 and mode(dd) == 0o750)
+
 print("TOUS LES TESTS OK" if not fails else "ÉCHEC")
 sys.exit(1 if fails else 0)

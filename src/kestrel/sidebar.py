@@ -43,7 +43,7 @@ class Sidebar(QWidget):
         logo.setPixmap(QApplication.windowIcon().pixmap(20, 20))
         hl.addWidget(logo)
         hl.addStretch(1)
-        self.b_collapse = tool_button("sidebar", "Masquer la barre latérale (Ctrl+B)", size=17)
+        self.b_collapse = tool_button("sidebar", "Masquer la barre latérale", size=17, action="sidebar")
         hl.addWidget(self.b_collapse)
         head.installEventFilter(self)
         self.head = head

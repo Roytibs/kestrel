@@ -7,7 +7,7 @@ import subprocess
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer, QUrl
 from PySide6.QtCore import QRectF
-from PySide6.QtGui import (QAbstractFileIconProvider, QColor, QDesktopServices, QPainter,
+from PySide6.QtGui import (QKeySequence, QAbstractFileIconProvider, QColor, QDesktopServices, QPainter,
                            QPainterPath, QPen, QRegion)
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QHeaderView, QMainWindow, QToolButton, QWidget
 
@@ -41,12 +41,46 @@ def _system_open(path: str):
 
 
 
-def tool_button(icon_name: str, tip: str, slot=None, size: int = 18) -> QToolButton:
-    """Build a flat toolbar button with an icon, tooltip and optional click slot."""
+def shortcut_text(act) -> str:
+    """An action's first shortcut as shown to the user ("" if none)."""
+    seq = act.shortcut() if act is not None else None
+    if seq is None or seq.isEmpty():
+        return ""
+    parts = seq.toString(QKeySequence.PortableText).split("+")
+    return "+".join(_KEY_NAMES.get(x, x) for x in parts) if parts != ["", ""] else "+"
+
+
+_KEY_NAMES = {"Left": "←", "Right": "→", "Up": "↑", "Down": "↓", "Shift": "Maj", "Space": "Espace",
+              "Del": "Suppr", "Ins": "Inser", "Return": "Entrée", "Enter": "Entrée", "Esc": "Échap",
+              "Backspace": "Retour arrière", "PgUp": "Page préc.", "PgDown": "Page suiv.",
+              "Home": "Début", "End": "Fin"}
+
+
+class _ShortcutTip(QObject):
+    """Completes a button's tooltip with its action's current shortcut, when it is shown (the
+    shortcuts can be changed at any time)."""
+
+    def __init__(self, parent, base: str, key: str):
+        super().__init__(parent)
+        self.base, self.key = base, key
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.ToolTip:
+            acts = getattr(obj.window(), "acts", None) or {}
+            k = shortcut_text(acts.get(self.key))
+            obj.setToolTip(f"{self.base} ({k})" if k else self.base)
+        return False
+
+
+def tool_button(icon_name: str, tip: str, slot=None, size: int = 18, action: str = "") -> QToolButton:
+    """Build a flat toolbar button with an icon, tooltip and optional click slot. With action
+    (an action key), the tooltip shows that action's current shortcut."""
     b = QToolButton()
     b.setIcon(ui_icon(icon_name))
     b.setIconSize(QSize(size, size))
     b.setToolTip(tip)
+    if action:
+        b.installEventFilter(_ShortcutTip(b, tip, action))
     b.setCursor(Qt.ArrowCursor)
     if slot:
         b.clicked.connect(slot)

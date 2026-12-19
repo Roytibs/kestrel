@@ -96,5 +96,33 @@ check("désactiver rend le filtre par nom", not v.b_content.isChecked() and v.re
 v.b_rec.setChecked(False); wait(100)
 v.filter.setText(""); wait(100)
 
+# --- aperçu en échec : jamais bloqué « en attente », réessayé quand le fichier change
+from kestrel import look as _look
+svc = _look.ThumbService()
+bad = os.path.join(tmp, "pas_une_image.png"); open(bad, "wb").write(b"rien")
+svc.get(bad)
+t_end = time.time() + 5
+while bad in svc.pending and time.time() < t_end:
+    app.processEvents(); time.sleep(0.002)
+check("aperçu en échec : plus en attente", bad not in svc.pending and svc.cache.get(bad, 1) is None)
+orig_vf = svc._video_frame
+boom = os.path.join(tmp, "plante.mp4"); open(boom, "wb").write(b"x")
+svc._from_cache = lambda p, m: (_ for _ in ()).throw(RuntimeError("cache illisible"))
+svc.get(boom)
+t_end = time.time() + 5
+while boom in svc.pending and time.time() < t_end:
+    app.processEvents(); time.sleep(0.002)
+check("erreur imprévue : résultat quand même rendu", boom not in svc.pending)
+del svc._from_cache
+from PySide6.QtGui import QImage as _QI
+img = _QI(40, 30, _QI.Format_RGB32); img.fill(0x3366cc); img.save(bad, "PNG")
+os.utime(bad, (time.time() + 10, time.time() + 10))
+m, at, _c = svc.failed[bad]; svc.failed[bad] = (m, at, 0.0)   # pas d'attente de 3 s
+svc.get(bad)
+t_end = time.time() + 5
+while (svc.cache.get(bad) is None) and time.time() < t_end:
+    app.processEvents(); time.sleep(0.002)
+check("fichier devenu valide : aperçu réessayé et obtenu", svc.cache.get(bad) is not None and bad not in svc.failed)
+
 print("\nTOUS LES TESTS OK" if not fails else f"\nÉCHEC ({len(fails)})")
 sys.stdout.flush(); os._exit(0 if not fails else 1)
