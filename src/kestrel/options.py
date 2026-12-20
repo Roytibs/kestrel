@@ -194,6 +194,11 @@ class OptionsDialog(QDialog):
                else tr("Kestrel indexe votre dossier personnel et les disques montés pour « Aller à »."))
         p.button(tr("Reconstruire l'index"), "refresh", win.reindex)
         p.heading(tr("Intégration au bureau"))
+        p.switch(tr("Explorateur de fichiers par défaut"), s.value("defaultFileManager", False, bool),
+                 win.set_default_file_manager,
+                 tr("Les dossiers ouverts depuis les autres applications s'ouvrent dans Kestrel, "
+                    "avec le fichier sélectionné (par exemple « Afficher dans le dossier » des "
+                    "téléchargements de Firefox)."))
         p.button(tr("Installer / intégrer au système…"), "download", lambda: win.offer_install(force=True))
         p.button(tr("Désinstaller Kestrel"), "trash", win.do_uninstall)
         p.end()

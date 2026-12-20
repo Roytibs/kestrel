@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 from .i18n import tr, tr_n
 
 APP_NAME = "Kestrel"
-APP_VERSION = "1.5.26"
+APP_VERSION = "1.5.27"
 HOME = os.path.expanduser("~")
 
 # --------------------------------------------------------------------------

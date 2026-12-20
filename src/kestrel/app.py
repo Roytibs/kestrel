@@ -16,6 +16,7 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QIcon, QKeySeq
 from PySide6.QtWidgets import (QApplication, QDialog, QMainWindow, QMessageBox, QScrollBar,
                                QSplitter, QVBoxLayout, QWidget)
 
+from . import fm1
 from .core import (APP_NAME, APP_VERSION, HOME, FileIndex, InstallDialog, install, is_installed,
                    pretty_path, uninstall)
 from . import i18n, look
@@ -397,6 +398,54 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         except OSError as e:
             QMessageBox.warning(self, APP_NAME, str(e))
             return False
+
+    # ----- ouvert par les autres applications (org.freedesktop.FileManager1, ligne de commande)
+    _fresh_tab = False   # started by D-Bus: the first tab waits for the first request
+
+    def handle_fm1(self, kind: str, paths: list[str], startup_id: str = ""):
+        """A FileManager1 request: show folders, reveal items, or their properties."""
+        if kind == "properties":
+            self.bring_to_front(startup_id)
+            from .properties import PropertiesDialog
+            PropertiesDialog(self, [p for p in paths if os.path.lexists(p)]).show()
+            return
+        self.show_paths(paths, reveal=(kind == "items"), startup_id=startup_id)
+
+    def show_paths(self, paths: list[str], reveal: bool = True, startup_id: str = ""):
+        """Open each folder, or with reveal each item's folder with the item selected, in new
+        tabs of the active pane, then bring the window to the front."""
+        groups: dict[str, list[str]] = {}
+        for p in paths:
+            p = os.path.abspath(p).rstrip("/") or "/"
+            if not os.path.lexists(p):
+                continue
+            if reveal and p != "/":
+                groups.setdefault(os.path.dirname(p), []).append(os.path.basename(p))
+            elif os.path.isdir(p):
+                groups.setdefault(p, [])
+        for folder, names in groups.items():
+            if self._fresh_tab:
+                self._fresh_tab = False
+                v = self.view()
+                v.navigate(folder)
+            else:
+                v = self.active_pane.new_tab(folder)
+            if names:
+                v._pending_select = names   # selected once the folder is listed
+        if groups:
+            self.bring_to_front(startup_id)
+
+    def bring_to_front(self, startup_id: str = ""):
+        """Show and activate the window; startup_id is the requesting application's activation
+        token (Wayland's xdg-activation reads it from XDG_ACTIVATION_TOKEN)."""
+        if startup_id:
+            os.environ["XDG_ACTIVATION_TOKEN"] = startup_id
+            os.environ["DESKTOP_STARTUP_ID"] = startup_id
+        if self.isMinimized():
+            self.showNormal()
+        self.show()
+        self.raise_()
+        self.activateWindow()
 
     def open_in_window(self, path: str):
         """Open path in a new Kestrel process without session restore."""
@@ -885,6 +934,8 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
             QMessageBox.critical(self, APP_NAME, tr("Installation impossible :\n{error}", error=e))
             return
         self.settings.setValue("noInstallPrompt", True)
+        if dlg.default.isChecked():
+            self.set_default_file_manager(True, quiet=True)
         QMessageBox.information(self, APP_NAME, tr("Kestrel est installé.\n\n{path}\n\n"
                                    "Vous le trouverez dans le menu des applications.", path=pretty_path(where)))
 
@@ -892,8 +943,33 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         """Uninstall Kestrel after confirmation (settings are kept)."""
         if QMessageBox.question(self, APP_NAME, tr("Retirer Kestrel du menu des applications et supprimer la copie "
                                 "installée ?\n(Vos réglages sont conservés.)")) == QMessageBox.Yes:
+            if self.settings.value(fm1.SETTING, False, bool):
+                self.set_default_file_manager(False, quiet=True)
             uninstall()
             QMessageBox.information(self, APP_NAME, tr("Kestrel a été désinstallé."))
+
+    def set_default_file_manager(self, on: bool, quiet: bool = False):
+        """Make Kestrel the desktop's file manager (folders, FileManager1 requests such as
+        Firefox's "Show in folder"), or give the role back to the system's."""
+        cmd, env = self.launch_command()
+        problem = fm1.set_default(on, cmd, env)
+        self.settings.setValue(fm1.SETTING, on)
+        if not on:
+            fm1.unregister()
+            if not quiet:
+                self.toast(tr("Kestrel n'est plus l'explorateur de fichiers par défaut"))
+            return
+        owns = fm1.register(self.handle_fm1)
+        if quiet:
+            return
+        if problem == "no-desktop-entry":
+            self.toast(tr("Aucune entrée de menu Kestrel : les dossiers restent associés à l'explorateur actuel"))
+        elif not owns:
+            name = fm1.owner_name() or tr("une autre application")
+            self.toast(tr("{name} tient encore ce rôle : fermez-le une fois pour que Kestrel prenne le relais",
+                          name=name))
+        else:
+            self.toast(tr("Kestrel est l'explorateur de fichiers par défaut"))
 
     def about(self):
         """Show the About box with display and rendering information."""
@@ -967,6 +1043,9 @@ def main():
     """Entry point: handle command-line options, set up Qt and show the main window."""
     if "--install" in sys.argv or "--install-default" in sys.argv:
         print(tr("Installé :"), install("--install-default" in sys.argv))
+        if "--install-default" in sys.argv:
+            # the D-Bus part (Firefox's "Show in folder"…) is set up at Kestrel's next start
+            QSettings(APP_NAME, APP_NAME).setValue(fm1.SETTING, True)
         return
     if "--uninstall" in sys.argv:
         uninstall()
@@ -1007,15 +1086,33 @@ def main():
     apply_theme(app, settings.value("dark", True, bool))
     look.init_special_dirs()
     services()
-    paths = []
+    paths, files = [], []   # folders to open; files, shown selected in their folder
     for a in [a for a in sys.argv[1:] if not a.startswith("-")]:
         if a.startswith("file://"):
             a = QUrl(a).toLocalFile()
         a = os.path.abspath(os.path.expanduser(a))
-        if os.path.exists(a):
-            paths.append(a if os.path.isdir(a) else os.path.dirname(a))
-    w = MainWindow(paths, no_session="--no-session" in sys.argv)
-    w.show()
+        if os.path.isdir(a):
+            paths.append(a)
+        elif os.path.lexists(a):
+            files.append(a)
+    dbus_started = "--dbus-service" in sys.argv
+    if dbus_started:
+        # started by the session bus for a FileManager1 request: no window until it arrives
+        w = MainWindow([HOME], no_session=True)
+        w._fresh_tab = True
+    else:
+        w = MainWindow(paths, no_session="--no-session" in sys.argv)
+        w.show()
+        if files:
+            w.show_paths(files)
+    if dbus_started or settings.value(fm1.SETTING, False, bool):
+        if settings.value(fm1.SETTING, False, bool):
+            cmd, env = MainWindow.launch_command()
+            fm1.write_service_file(cmd, env)   # an updated AppImage has another file name
+        owns = fm1.register(w.handle_fm1)
+        if dbus_started:
+            # nothing to do if another Kestrel got the name, or if no request comes
+            QTimer.singleShot(0 if not owns else 20000, lambda: w.isVisible() or app.quit())
     sys.exit(app.exec())
 
 

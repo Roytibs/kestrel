@@ -1,0 +1,219 @@
+"""Kestrel as the desktop's file manager: the org.freedesktop.FileManager1 D-Bus service.
+
+Applications reveal files through this service: Firefox's "Show in folder" calls ShowItems,
+others call ShowFolders or ShowItemProperties. When Kestrel is the default file manager (an
+option, see set_default()):
+- every running Kestrel asks for the service name, queued behind the current owner;
+- a D-Bus activation file (~/.local/share/dbus-1/services) makes the bus start Kestrel with
+  --dbus-service when no one owns the name. That Kestrel shows no window until the first call;
+- folders (inode/directory) open with Kestrel's desktop entry.
+The activation file names the command that started this Kestrel; it is rewritten at each start
+while the option is on, since an updated AppImage has another file name.
+"""
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import subprocess
+from urllib.parse import unquote, urlparse
+
+from PySide6.QtCore import ClassInfo, QObject, Slot
+from PySide6.QtDBus import QDBusConnection, QDBusConnectionInterface, QDBusMessage
+
+INTERFACE = "org.freedesktop.FileManager1"
+SERVICE = os.environ.get("KESTREL_FM1_SERVICE", "org.freedesktop.FileManager1")   # tests use another name
+OBJECT_PATH = "/org/freedesktop/FileManager1"
+SETTING = "defaultFileManager"
+
+
+def _data_home() -> str:
+    return os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+
+
+def service_file() -> str:
+    """Path of the user's D-Bus activation file for the service (it overrides the system's)."""
+    return os.path.join(_data_home(), "dbus-1", "services", SERVICE + ".service")
+
+
+def to_path(uri: str) -> str | None:
+    """Local path of a file:// URI (or of a plain path); None for other schemes."""
+    if uri.startswith("/"):
+        return uri
+    u = urlparse(uri)
+    if u.scheme != "file":
+        return None
+    return unquote(u.path) or None
+
+
+@ClassInfo({"D-Bus Interface": INTERFACE})
+class FileManager1(QObject):
+    """The exported object. handler(kind, paths, startup_id), kind being "folders", "items"
+    or "properties", does the work in the window."""
+
+    def __init__(self, handler):
+        super().__init__()
+        self.handler = handler
+
+    def _call(self, kind, uris, startup_id):
+        paths = [p for p in (to_path(str(u)) for u in uris) if p]
+        if paths:
+            self.handler(kind, paths, str(startup_id or ""))
+
+    @Slot("QStringList", str)
+    def ShowFolders(self, uris, startup_id):  # noqa: N802 (D-Bus names)
+        self._call("folders", uris, startup_id)
+
+    @Slot("QStringList", str)
+    def ShowItems(self, uris, startup_id):  # noqa: N802
+        self._call("items", uris, startup_id)
+
+    @Slot("QStringList", str)
+    def ShowItemProperties(self, uris, startup_id):  # noqa: N802
+        self._call("properties", uris, startup_id)
+
+
+_registered = {}
+
+
+def register(handler) -> bool:
+    """Export the object and ask for the service name, queued behind its current owner (the
+    name comes to this Kestrel when the owner quits). True if this Kestrel owns it now."""
+    bus = QDBusConnection.sessionBus()
+    if not bus.isConnected():
+        return False
+    if "obj" not in _registered:
+        obj = FileManager1(handler)
+        if not bus.registerObject(OBJECT_PATH, obj, QDBusConnection.ExportAllSlots):
+            return False
+        _registered["obj"] = obj
+    reply = bus.interface().registerService(SERVICE, QDBusConnectionInterface.QueueService,
+                                            QDBusConnectionInterface.AllowReplacement)
+    # PySide6 gives the reply as a plain int (0 not registered, 1 registered, 2 queued)
+    return reply.isValid() and int(getattr(reply.value(), "value", reply.value())) == 1
+
+
+def unregister():
+    """Give the name and the object back."""
+    bus = QDBusConnection.sessionBus()
+    if "obj" in _registered:
+        bus.interface().unregisterService(SERVICE)
+        bus.unregisterObject(OBJECT_PATH)
+        del _registered["obj"]
+
+
+def owner() -> str:
+    """Unique bus name of the service's current owner ("" if none)."""
+    reply = QDBusConnection.sessionBus().interface().serviceOwner(SERVICE)
+    return reply.value() if reply.isValid() else ""
+
+
+def owner_name() -> str:
+    """Process name of the service's current owner ("" if unknown)."""
+    iface = QDBusConnection.sessionBus().interface()
+    who = owner()
+    if not who:
+        return ""
+    pid = iface.servicePid(who)
+    try:
+        return open(f"/proc/{pid.value()}/comm", encoding="utf-8").read().strip().capitalize()
+    except (OSError, TypeError):
+        return ""
+
+
+def desktop_id() -> str | None:
+    """The desktop entry that starts this Kestrel: kestrel.desktop (Kestrel's own install, or
+    an AppImage manager's), else the one named by KESTREL_DESKTOP_ID, if it exists."""
+    dirs = [_data_home()] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    for name in ("kestrel", os.environ.get("KESTREL_DESKTOP_ID", "")):
+        if name and any(os.path.isfile(os.path.join(d, "applications", name + ".desktop")) for d in dirs):
+            return name + ".desktop"
+    return None
+
+
+def _service_text(cmd: list[str], env: dict) -> str:
+    """Content of the activation file for this launch command (its PYTHONPATH kept)."""
+    parts = list(cmd)
+    if env.get("PYTHONPATH") and not env.get("APPIMAGE"):
+        parts = ["/usr/bin/env", "PYTHONPATH=" + env["PYTHONPATH"]] + parts
+    exec_line = " ".join(shlex.quote(p) for p in parts + ["--dbus-service"])
+    return f"[D-BUS Service]\nName={SERVICE}\nExec={exec_line}\n"
+
+
+def _is_ours(path: str) -> bool:
+    try:
+        return "--dbus-service" in open(path, encoding="utf-8").read()
+    except OSError:
+        return False
+
+
+def write_service_file(cmd: list[str], env: dict) -> bool:
+    """Write (or refresh) the activation file; True if it changed."""
+    path = service_file()
+    text = _service_text(cmd, env)
+    try:
+        if open(path, encoding="utf-8").read() == text:
+            return False
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+    _reload_bus()
+    return True
+
+
+def _reload_bus():
+    """Have the session bus read the activation files again."""
+    QDBusConnection.sessionBus().call(QDBusMessage.createMethodCall(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReloadConfig"))
+
+
+def _mimeapps() -> str:
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"),
+                        "mimeapps.list")
+
+
+def folder_handler() -> str:
+    """The desktop entry that opens folders now ("" if unknown)."""
+    if not shutil.which("xdg-mime"):
+        return ""
+    r = subprocess.run(["xdg-mime", "query", "default", "inode/directory"], capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def set_default(on: bool, cmd: list[str], env: dict) -> str:
+    """Make Kestrel the default file manager, or stop being it. Returns "" or a message about
+    what could not be done."""
+    did = desktop_id()
+    if on:
+        write_service_file(cmd, env)
+        if did and shutil.which("xdg-mime"):
+            subprocess.run(["xdg-mime", "default", did, "inode/directory"], capture_output=True)
+        return "" if did else "no-desktop-entry"
+    path = service_file()
+    if os.path.exists(path) and _is_ours(path):
+        os.remove(path)
+        _reload_bus()
+    if did:
+        # drop Kestrel's association: the system's default file manager takes over again
+        p = _mimeapps()
+        try:
+            lines = open(p, encoding="utf-8").read().splitlines(True)
+        except OSError:
+            lines = []
+        keep = []
+        for ln in lines:
+            key, _, value = ln.strip().partition("=")
+            if key == "inode/directory":
+                apps = [a for a in value.split(";") if a and a != did]
+                if not apps:
+                    continue
+                ln = f"{key}={';'.join(apps)};\n"
+            keep.append(ln)
+        if keep != lines:
+            with open(p, "w", encoding="utf-8") as f:
+                f.writelines(keep)
+    return ""

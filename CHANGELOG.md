@@ -4,6 +4,18 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## 1.5.27 — 2026-12-20
+
+- New option, Options → System → "Default file manager": Kestrel takes the desktop's file
+  manager role. Folders open in Kestrel, and so do requests from other applications through
+  the org.freedesktop.FileManager1 D-Bus service: Firefox's "Show in folder" in its downloads
+  opens the folder in a new tab with the file selected (ShowItems), likewise ShowFolders and
+  ShowItemProperties. A running Kestrel takes the service name (queued behind Dolphin's until
+  it quits); when none runs, the session bus starts one through an activation file in
+  ~/.local/share/dbus-1/services, with no window until the request arrives. Turning the
+  option off gives everything back. `--install-default` turns it on.
+- Files given on the command line now open their folder with the file selected.
+
 ## 1.5.26 — 2026-12-20
 
 - Fixed, AppImage: Kestrel kept opening new windows at start. The "Go to" indexer was started

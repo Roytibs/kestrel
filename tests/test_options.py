@@ -3,7 +3,8 @@ code as its action. Run: QT_QPA_PLATFORM=offscreen python3 tests/test_options.py
 import os, sys, tempfile, time
 os.environ.setdefault("KESTREL_LANG", "fr")   # the checks read French texts
 tmp = tempfile.mkdtemp()
-os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache", KESTREL_INDEX_ROOTS=tmp)
+os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache", KESTREL_INDEX_ROOTS=tmp,
+                  XDG_DATA_HOME=tmp + "/share", KESTREL_FM1_SERVICE=f"org.kestrel.Test.FM{os.getpid()}")
 os.makedirs(os.path.join(tmp, "A"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from PySide6.QtWidgets import QApplication, QCheckBox, QRadioButton
@@ -132,6 +133,37 @@ if w.isActiveWindow():
     check("thème d'une autre fenêtre Kestrel repris à l'activation", bool(_look.T.get("dark")))
 else:
     print("--   activation indisponible ici : reprise du thème non testée")
+
+# explorateur par défaut : org.freedesktop.FileManager1 (« Afficher dans le dossier » de Firefox),
+# sous un nom de service de test
+from kestrel import fm1
+check("URI file:// décodée", fm1.to_path("file:///a/b%20%C3%A9.pdf") == "/a/b é.pdf" and fm1.to_path("https://x/y") is None)
+D = os.path.join(tmp, "dl"); os.makedirs(D); open(os.path.join(D, "f é.pdf"), "w").close()
+n0 = w.active_pane.bar.count()
+w.handle_fm1("items", [os.path.join(D, "f é.pdf")]); wait(1500)
+check("ShowItems : nouvel onglet sur le dossier, fichier sélectionné",
+      w.active_pane.bar.count() == n0 + 1 and w.view().current == D
+      and [os.path.basename(p) for p in w.view().selected_paths()] == ["f é.pdf"])
+w.handle_fm1("folders", [D, os.path.join(tmp, "absent")]); wait(300)
+check("ShowFolders : le dossier s'ouvre, l'absent est ignoré", w.active_pane.bar.count() == n0 + 2)
+os.makedirs(tmp + "/share/applications")
+open(tmp + "/share/applications/kestrel.desktop", "w").write("[Desktop Entry]\nType=Application\nName=K\nExec=true\n")
+os.makedirs(tmp + "/.config", exist_ok=True)
+open(tmp + "/.config/mimeapps.list", "w").write("[Default Applications]\ninode/directory=kestrel.desktop\n"
+                                                 "text/plain=a.desktop\n[Added Associations]\n"
+                                                 "inode/directory=kestrel.desktop;b.desktop;\n")
+w.set_default_file_manager(True, quiet=True)
+svc = open(fm1.service_file()).read() if os.path.exists(fm1.service_file()) else ""
+check("option activée : fichier d'activation D-Bus avec --dbus-service",
+      f"Name={fm1.SERVICE}" in svc and "-m kestrel --dbus-service" in svc)
+if fm1.QDBusConnection.sessionBus().isConnected():
+    check("option activée : Kestrel tient le service", fm1.owner() == fm1.QDBusConnection.sessionBus().baseService())
+w.set_default_file_manager(False, quiet=True)
+check("option désactivée : fichier retiré, association des dossiers rendue",
+      not os.path.exists(fm1.service_file())
+      and open(tmp + "/.config/mimeapps.list").read() == "[Default Applications]\ntext/plain=a.desktop\n"
+                                                         "[Added Associations]\ninode/directory=b.desktop;\n")
+check("option désactivée : service libéré", fm1.owner() == "")
 
 print("\nTOUS LES TESTS OK" if not fails else f"\nÉCHEC ({len(fails)})")
 sys.stdout.flush(); os._exit(0 if not fails else 1)
