@@ -4,7 +4,7 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
-## Unreleased
+## 1.5.29 — 2026-12-20
 ### Improved
 - **File chooser for other applications** (Options → Système, off by default): "Open…" and
   "Save as…" of the applications that ask the desktop portal for a file (GTK and Flatpak
