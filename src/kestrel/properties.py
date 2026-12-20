@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import pwd
+import re
 import shlex
 import shutil
 import stat
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog,
                                QPushButton, QScrollArea, QSizePolicy, QTabWidget, QTextEdit,
                                QVBoxLayout, QWidget)
 
-from .core import APP_NAME, HOME, clean_env
+from .core import APP_NAME, HOME, clean_env, name_taken, rename_path
 from .i18n import LANG, tr, tr_n
 from .look import T, icon_for, smooth, ui_icon
 
@@ -107,17 +108,21 @@ class DesktopApp:
 
     def command(self, paths: list[str]) -> list[str]:
         """Build the command line from the Exec key, expanding field codes (%f, %F, %u, %U…)."""
+        # string-level escapes of desktop files (\\s \\n \\t \\r \\\\), then the shell-like quoting
+        value = re.sub(r"\\([sntr\\])", lambda m: {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}[m.group(1)],
+                       self.exec)
         try:
-            parts = shlex.split(self.exec)
+            # inside double quotes, \$ and \` stand for $ and ` (shlex keeps the backslash)
+            parts = [t.replace("\\$", "$").replace("\\`", "`") for t in shlex.split(value)]
         except ValueError:
-            parts = self.exec.split()
+            parts = value.split()
         out, used = [], False
-        single = "%f" in parts or "%u" in parts
+        single = any("%f" in p or "%u" in p for p in parts)
         for p in parts:
             if p in ("@@", "@@u", "@@f"):          # marqueurs des lanceurs Flatpak
                 continue
             if p in ("%f", "%u"):
-                out.append(paths[0])
+                out += paths[:1]
                 used = True
             elif p in ("%F", "%U"):
                 out.extend(paths)
@@ -132,7 +137,15 @@ class DesktopApp:
             elif p in ("%d", "%D", "%n", "%N", "%v", "%m"):
                 continue
             else:
-                out.append(p.replace("%%", "%"))
+                # a field code inside an argument (--file=%f, --name=%c)
+                def code(m, paths=paths):
+                    nonlocal used
+                    c = m.group(1)
+                    if c in "fu":
+                        used = True
+                        return paths[0] if paths else ""
+                    return {"%": "%", "c": self.name, "k": self.path}.get(c, "")
+                out.append(re.sub(r"%([%fuckdDnNvmiFU])", code, p))
         if not used:
             out.extend(paths)
         self._single = single
@@ -149,10 +162,14 @@ class DesktopApp:
         ok = True
         for cmd in cmds:
             if self.terminal:
-                term = next((t for t in ("x-terminal-emulator", "konsole", "gnome-terminal", "xfce4-terminal",
-                                         "kitty", "alacritty", "xterm") if shutil.which(t)), None)
+                # how each terminal takes a command: xdg-terminal-exec and kitty as plain arguments,
+                # gnome-terminal after "--" (its -e wants one string), the others after -e
+                term = next((t for t in ("xdg-terminal-exec", "konsole", "gnome-terminal", "xfce4-terminal",
+                                         "kitty", "alacritty", "foot", "x-terminal-emulator", "xterm")
+                             if shutil.which(t)), None)
                 if term:
-                    cmd = [term, "-e"] + cmd
+                    sep = {"xdg-terminal-exec": [], "kitty": [], "foot": [], "gnome-terminal": ["--"]}.get(term, ["-e"])
+                    cmd = [term] + sep + cmd
             try:
                 subprocess.Popen(cmd, start_new_session=True, env=clean_env(),
                                  cwd=self.workdir if self.workdir and os.path.isdir(self.workdir) else None,
@@ -201,6 +218,14 @@ def all_apps() -> dict[str, DesktopApp]:
                     cp.read(path, encoding="utf-8")
                     e = cp["Desktop Entry"]
                 except (configparser.Error, KeyError, UnicodeDecodeError):
+                    continue
+                if e.get("Hidden", "false").lower() == "true":
+                    apps.pop(did, None)   # "deleted" by the user or the system: gone everywhere
+                    continue
+                try_exec = e.get("TryExec", "")
+                if try_exec and not (shutil.which(try_exec) if not os.path.isabs(try_exec)
+                                     else os.access(try_exec, os.X_OK)):
+                    apps.pop(did, None)   # its program is not installed
                     continue
                 if e.get("Type", "Application") != "Application" or not e.get("Exec"):
                     continue
@@ -332,55 +357,135 @@ def apps_for(mime_name: str) -> tuple[list[DesktopApp], list[DesktopApp]]:
                     names |= set(mime_names(anc))
     rec, other = [], []
     for a in all_apps().values():
-        if a.nodisplay:
-            continue
-        (rec if names & set(a.mimes) else other).append(a)
+        # NoDisplay only hides an app from menus (freedesktop spec): it stays a valid
+        # handler for the types it declares, e.g. wine.desktop for .exe files.
+        if names & set(a.mimes):
+            rec.append(a)
+        elif not a.nodisplay:
+            other.append(a)
     key = lambda a: a.name.lower()  # noqa: E731
     return sorted(rec, key=key), sorted(other, key=key)
 
 
-def set_default_app(app: DesktopApp, mime: str) -> bool:
-    """Write the association to ~/.config/mimeapps.list (read by KDE, GNOME, xdg-open…)."""
-    path = os.path.join(_config_home(), "mimeapps.list")
-    cp = _read_list(path) if os.path.exists(path) else None
-    if cp is None:
-        cp = configparser.ConfigParser(interpolation=None, strict=False, delimiters=("=",))
-        cp.optionxform = str
-    for sec in ("Default Applications", "Added Associations"):
-        if not cp.has_section(sec):
-            cp.add_section(sec)
-    for n in mime_names(mime):
-        cp.set("Default Applications", n, app.id)
-        added = [x for x in cp.get("Added Associations", n, fallback="").split(";") if x and x != app.id]
-        cp.set("Added Associations", n, ";".join([app.id] + added) + ";")
-        if cp.has_section("Removed Associations") and cp.has_option("Removed Associations", n):
-            rem = [x for x in cp.get("Removed Associations", n).split(";") if x and x != app.id]
-            if rem:
-                cp.set("Removed Associations", n, ";".join(rem) + ";")
-            else:
-                cp.remove_option("Removed Associations", n)
+def _edit_list(path: str, changes: dict, only_existing: bool = False) -> bool:
+    """Change some keys of a mimeapps.list-style file line by line, keeping everything else
+    (comments, order, lines Kestrel does not understand, any encoding) as it is.
+    changes: {section: {key: value, or None to remove}}. A key repeated in the file, or a
+    section repeated, is changed everywhere (readers take the last one). With only_existing,
+    keys that are not in the file already are left out. A symlinked file is written through
+    its link. False if the file cannot be read or written."""
+    path = os.path.realpath(path)
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            lines = fh.read().splitlines(True)
+    except FileNotFoundError:
+        lines = []
+    except OSError:
+        return False
+
+    def header(ln):
+        st = ln.strip().lstrip("\ufeff")   # a byte order mark before the first section
+        return st[1:-1] if st.startswith("[") and st.endswith("]") else None
+
+    def key_of(ln):
+        st = ln.strip()
+        return st.split("=", 1)[0].strip() if "=" in st and not st.startswith("#") else None
+
+    # sections as (name, first line, end line), in order
+    spans, sec, start = [], None, 0
+    for n, ln in enumerate(lines):
+        h = header(ln)
+        if h is not None:
+            spans.append((sec, start, n))
+            sec, start = h, n
+    spans.append((sec, start, len(lines)))
+    last_span = {name: k for k, (name, _a, _b) in enumerate(spans) if name is not None}
+    present = {(name, key_of(lines[n])) for name, a, b in spans for n in range(a, b)}
+
+    out = []
+    for k, (name, a, b) in enumerate(spans):
+        keys = changes.get(name, {})
+        body = []
+        for n in range(a, b):
+            key = key_of(lines[n])
+            if key in keys:
+                val = keys[key]
+                if val is not None:
+                    body.append(f"{key}={val}\n")
+                continue
+            body.append(lines[n])
+        if last_span.get(name) == k and not only_existing:
+            adds = [f"{key}={val}\n" for key, val in keys.items()
+                    if val is not None and (name, key) not in present]
+            if adds:
+                tail = 0   # new keys go before the section's trailing blank lines
+                while tail < len(body) - 1 and not body[len(body) - 1 - tail].strip():
+                    tail += 1
+                at = len(body) - tail
+                if at and not body[at - 1].endswith("\n"):
+                    body[at - 1] += "\n"
+                body[at:at] = adds
+        out += body
+    if not only_existing:
+        for name, keys in changes.items():
+            adds = {k: v for k, v in keys.items() if v is not None}
+            if adds and name not in last_span:
+                if out and not out[-1].endswith("\n"):
+                    out[-1] += "\n"
+                if out and out[-1].strip():
+                    out.append("\n")
+                out.append(f"[{name}]\n")
+                out += [f"{k}={v}\n" for k, v in adds.items()]
+    if out == lines:
+        return True
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".kestrel-tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            cp.write(fh, space_around_delimiters=False)
+        with open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            fh.writelines(out)
         os.replace(tmp, path)
     except OSError:
+        return False
+    return True
+
+
+def _list_value(path: str, section: str, key: str) -> str:
+    """A key's value in a mimeapps.list-style file ("" if absent), read leniently; the last
+    one wins when the key or the section is repeated (as GLib reads it)."""
+    sec, found = None, ""
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape") as fh:
+            for ln in fh:
+                st = ln.strip().lstrip("\ufeff")
+                if st.startswith("[") and st.endswith("]"):
+                    sec = st[1:-1]
+                elif sec == section and "=" in st and st.split("=", 1)[0].strip() == key:
+                    found = st.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return found
+
+
+def set_default_app(app: DesktopApp, mime: str) -> bool:
+    """Write the association to ~/.config/mimeapps.list (read by KDE, GNOME, xdg-open…),
+    changing only its lines: the rest of the file (other associations, comments) is kept."""
+    path = os.path.join(_config_home(), "mimeapps.list")
+    changes = {"Default Applications": {}, "Added Associations": {}, "Removed Associations": {}}
+    for n in mime_names(mime):
+        changes["Default Applications"][n] = app.id
+        added = [x for x in _list_value(path, "Added Associations", n).split(";") if x and x != app.id]
+        changes["Added Associations"][n] = ";".join([app.id] + added) + ";"
+        removed = _list_value(path, "Removed Associations", n)
+        if removed:
+            rem = [x for x in removed.split(";") if x and x != app.id]
+            changes["Removed Associations"][n] = ";".join(rem) + ";" if rem else None
+    if not _edit_list(path, changes):
         return False
     # le fichier spécifique au bureau (ex. kde-mimeapps.list) a priorité : on le met à jour s'il existe
     for de in [d.lower() for d in (os.environ.get("XDG_CURRENT_DESKTOP") or "").split(":") if d]:
         dp = os.path.join(_config_home(), f"{de}-mimeapps.list")
         if os.path.isfile(dp):
-            dcp = _read_list(dp)
-            if dcp is not None and dcp.has_section("Default Applications"):
-                for n in mime_names(mime):
-                    if dcp.has_option("Default Applications", n):
-                        dcp.set("Default Applications", n, app.id)
-                try:
-                    with open(dp, "w", encoding="utf-8") as fh:
-                        dcp.write(fh, space_around_delimiters=False)
-                except OSError:
-                    pass
+            _edit_list(dp, {"Default Applications": {n: app.id for n in mime_names(mime)}}, only_existing=True)
     # prévenir KDE pour que Dolphin et les autres applications le voient tout de suite
     for tool in ("kbuildsycoca6", "kbuildsycoca5"):
         if shutil.which(tool):
@@ -576,8 +681,9 @@ class PropertiesDialog(QDialog):
         self.tabs.addTab(_scrolled(self._general()), tr("Général"))
         self.tabs.addTab(_scrolled(self._perms()), tr("Droits d'accès"))
         self.hash_tab = self.tabs.addTab(_scrolled(self._checksums()), tr("Sommes de contrôle"))
-        self.tabs.setTabEnabled(self.hash_tab, self.single and not self.is_dir and self.st is not None
-                                and stat.S_ISREG(self.st.st_mode))
+        tst = self._target_stat()
+        self.tabs.setTabEnabled(self.hash_tab, self.single and not self.is_dir and tst is not None
+                                and stat.S_ISREG(tst.st_mode))
         self.tabs.addTab(_scrolled(self._details()), tr("Détails"))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText(tr("Ok"))
@@ -618,6 +724,13 @@ class PropertiesDialog(QDialog):
         f.setObjectName("formSep")   # colored by the stylesheet, so it follows the theme
         form.addRow(f)
 
+    def _target_stat(self):
+        """stat of the single item, links followed (None if it cannot be read, or a broken link)."""
+        try:
+            return os.stat(self.path)
+        except OSError:
+            return None
+
     def _general(self):
         """Build the General tab: name, type, location, sizes, dates and device usage."""
         w = QWidget()
@@ -652,14 +765,18 @@ class PropertiesDialog(QDialog):
                 self._open_with_row(form)
         else:
             nd = sum(1 for p in self.paths if os.path.isdir(p))
-            self._row(form, tr("Type"), tr_n(len(self.paths) - nd, "{n} fichier", "{n} fichiers") + ", "
-                      + tr_n(nd, "{n} dossier", "{n} dossiers"))
+            nf = len(self.paths) - nd
+            self._row(form, tr("Type"), ", ".join(
+                [tr_n(nf, "{n} fichier", "{n} fichiers")] * bool(nf) + [tr_n(nd, "{n} dossier", "{n} dossiers")] * bool(nd)))
             self.content_lbl = self._row(form, tr("Contenu"), tr("Calcul en cours…"))
         self._sep(form)
-        self._row(form, tr("Emplacement"), os.path.dirname(self.path) or "/", path=True)
+        # items from several folders (search results, Firefox…): the folder they share
+        where = os.path.commonpath([os.path.dirname(os.path.normpath(p)) or "/" for p in self.paths])
+        self._row(form, tr("Emplacement"), where or "/", path=True)
         if self.single and not self.is_dir and st:
-            self._row(form, tr("Taille"), size_fr(st.st_size))
-            self._row(form, tr("Taille sur disque"), size_fr(st.st_blocks * 512))
+            tst = self._target_stat() or st   # a link: the size of what it points to
+            self._row(form, tr("Taille"), size_fr(tst.st_size))
+            self._row(form, tr("Taille sur disque"), size_fr(tst.st_blocks * 512))
         else:
             self.size_lbl = self._row(form, tr("Taille"), tr("Calcul en cours…"))
             self.disk_lbl = self._row(form, tr("Taille sur disque"), tr("Calcul en cours…"))
@@ -670,7 +787,9 @@ class PropertiesDialog(QDialog):
             self._row(form, tr("Accès"), date_fr(st.st_atime))
         if self.single:
             from PySide6.QtCore import QStorageInfo
-            si = QStorageInfo(self.path)
+            # a pipe would block QStorageInfo: ask about its folder
+            si = QStorageInfo(self.path if self.is_dir or (self.st and stat.S_ISREG(self.st.st_mode))
+                              else os.path.dirname(self.path))
             if si.isValid() and si.bytesTotal():
                 self._sep(form)
                 used = si.bytesTotal() - si.bytesAvailable()
@@ -733,9 +852,13 @@ class PropertiesDialog(QDialog):
         stack = []
         for p in self.paths:
             try:
-                st = os.lstat(p)
+                # one item: a link stands for its target; several: each counted as itself
+                st = os.stat(p) if self.single else os.lstat(p)
             except OSError:
-                continue
+                try:
+                    st = os.lstat(p)   # broken link
+                except OSError:
+                    continue
             if stat.S_ISDIR(st.st_mode):
                 stack.append(p)
                 if not self.single:
@@ -794,6 +917,7 @@ class PropertiesDialog(QDialog):
         lay = QVBoxLayout(w)
         lay.setContentsMargins(18, 18, 18, 18)
         self.perm_targets = []   # (path, lstat, is_dir), symlinks left out
+        link_stats = []          # symlinks: their owner is shown, their rights cannot change
         for p in self.paths:
             try:
                 st = os.lstat(p)
@@ -801,6 +925,9 @@ class PropertiesDialog(QDialog):
                 continue
             if not stat.S_ISLNK(st.st_mode):
                 self.perm_targets.append((p, st, stat.S_ISDIR(st.st_mode)))
+            else:
+                link_stats.append(st)
+        only_links = bool(link_stats) and not self.perm_targets
         kinds = {d for _, _, d in self.perm_targets}
         self.any_dir, self.any_file = True in kinds, False in kinds
         self.perm_opts = DIR_PERMS if kinds == {True} else FILE_PERMS
@@ -859,8 +986,9 @@ class PropertiesDialog(QDialog):
                 return get(ident)
             except KeyError:
                 return str(ident)
-        owners = {name_of(lambda u: pwd.getpwuid(u).pw_name, st.st_uid) for _, st, _ in self.perm_targets}
-        groups = {name_of(lambda g: grp.getgrgid(g).gr_name, st.st_gid) for _, st, _ in self.perm_targets}
+        shown = [st for _, st, _ in self.perm_targets] or link_stats
+        owners = {name_of(lambda u: pwd.getpwuid(u).pw_name, st.st_uid) for st in shown}
+        groups = {name_of(lambda g: grp.getgrgid(g).gr_name, st.st_gid) for st in shown}
         k1 = QLabel(tr("Utilisateur :"))
         k1.setObjectName("infoKey")
         og.addWidget(k1, 0, 0, Qt.AlignRight)
@@ -899,7 +1027,9 @@ class PropertiesDialog(QDialog):
         self.exec_cb.setEnabled(mine)
         self.exec_cb.stateChanged.connect(self._update_mode_lbl)
         if not mine:
-            note = QLabel(tr("Vous n'êtes pas le propriétaire : les droits ne peuvent pas être modifiés.")
+            note = QLabel(tr("Les droits d'un lien symbolique ne se modifient pas : ce sont ceux de sa cible "
+                             "qui comptent.") if only_links else
+                          tr("Vous n'êtes pas le propriétaire : les droits ne peuvent pas être modifiés.")
                           if self.single else tr("Certains éléments ne vous appartiennent pas : "
                                                  "les droits ne peuvent pas être modifiés."))
             note.setObjectName("infoKey")
@@ -1120,7 +1250,8 @@ class PropertiesDialog(QDialog):
                      (tr("Inode"), str(st.st_ino)), (tr("Liens physiques"), str(st.st_nlink)),
                      (tr("Périphérique"), f"{os.major(st.st_dev)}:{os.minor(st.st_dev)}"),
                      (full_path, self.path)]
-            fmt = bytes(QImageReader.imageFormat(self.path)).decode() if not self.is_dir else ""
+            tst = self._target_stat()
+            fmt = bytes(QImageReader.imageFormat(self.path)).decode() if tst and stat.S_ISREG(tst.st_mode) else ""
             if fmt:
                 r = QImageReader(self.path)
                 sz = r.size()
@@ -1177,7 +1308,7 @@ class PropertiesDialog(QDialog):
                 audio += 1
                 rows.append((tr("Audio {n}", n=audio), f"{s.get('codec_name', '?').upper()} — "
                              + tr("{channels} canaux", channels=s.get("channels", "?"))
-                             + f" — {int(s.get('sample_rate', 0)) // 1000} kHz{lang}"))
+                             + f" — {int(s.get('sample_rate', 0)) / 1000:g} kHz{lang}"))
             elif t == "subtitle":
                 subs += 1
                 rows.append((tr("Sous-titres {n}", n=subs), f"{s.get('codec_name', '?')}{lang}"))
@@ -1198,31 +1329,55 @@ class PropertiesDialog(QDialog):
         """Apply permission, group and name changes, report errors, and close."""
         errors = []
         # droits : each item from its own bits
+        def chmod(path, mode, name):
+            try:
+                os.chmod(path, mode)
+            except OSError as e:
+                errors.append(tr("{name} : {error}", name=name, error=e))
+
         for p, st, is_dir in self.perm_targets:
             new = self._mode_for(st, is_dir)
+            if not (is_dir and self.recursive_cb.isChecked()):
+                if new != stat.S_IMODE(st.st_mode):
+                    chmod(p, new, os.path.basename(p))
+                continue
+            # Walking the tree needs to enter each folder: a folder whose new rights let its
+            # owner in is changed before it is entered (it may unlock its contents); one whose
+            # new rights shut the owner out is changed after its contents, deepest first.
+            def lets_in(mode):
+                return mode & 0o500 == 0o500
+
+            folders = []
             if new != stat.S_IMODE(st.st_mode):
-                try:
-                    os.chmod(p, new)
-                except OSError as e:
-                    errors.append(tr("{name} : {error}", name=os.path.basename(p), error=e))
-            if is_dir and self.recursive_cb.isChecked():
-                for root, ds, fs in os.walk(p):
-                    for d in ds:
-                        dp = os.path.join(root, d)
-                        try:
-                            dst = os.lstat(dp)
-                            if not stat.S_ISLNK(dst.st_mode):
-                                os.chmod(dp, self._mode_for(dst, True))
-                        except OSError as e:
-                            errors.append(tr("{name} : {error}", name=d, error=e))
-                    for f in fs:
-                        fp = os.path.join(root, f)
-                        try:
-                            fst = os.lstat(fp)
-                            if not stat.S_ISLNK(fst.st_mode):
-                                os.chmod(fp, self._mode_for(fst, False, inside=True))
-                        except OSError as e:
-                            errors.append(tr("{name} : {error}", name=f, error=e))
+                if lets_in(new):
+                    chmod(p, new, os.path.basename(p))
+                else:
+                    folders.append((p, new, os.path.basename(p)))
+            for root, ds, fs in os.walk(p, onerror=lambda e: errors.append(
+                    tr("{name} : {error}", name=os.path.basename(e.filename or ""), error=e.strerror or e))):
+                for d in ds:
+                    dp = os.path.join(root, d)
+                    try:
+                        dst = os.lstat(dp)
+                        if not stat.S_ISLNK(dst.st_mode):
+                            dmode = self._mode_for(dst, True)
+                            if lets_in(dmode):
+                                if dmode != stat.S_IMODE(dst.st_mode):
+                                    os.chmod(dp, dmode)   # before os.walk goes into it
+                            else:
+                                folders.append((dp, dmode, d))
+                    except OSError as e:
+                        errors.append(tr("{name} : {error}", name=d, error=e))
+                for f in fs:
+                    fp = os.path.join(root, f)
+                    try:
+                        fst = os.lstat(fp)
+                        if not stat.S_ISLNK(fst.st_mode):
+                            os.chmod(fp, self._mode_for(fst, False, inside=True))
+                    except OSError as e:
+                        errors.append(tr("{name} : {error}", name=f, error=e))
+            for path, mode, name in reversed(folders):
+                chmod(path, mode, name)
         # groupe
         if self.group_cb.isEnabled() and self.group_cb.currentText() != self.MIXED_GROUP:
             try:
@@ -1240,11 +1395,11 @@ class PropertiesDialog(QDialog):
                     errors.append(tr("Le nom ne peut pas contenir « / »."))
                 else:
                     target = os.path.join(os.path.dirname(self.path), new_name)
-                    if os.path.lexists(target):
+                    if name_taken(self.path, target):
                         errors.append(tr("« {name} » existe déjà.", name=new_name))
                     else:
                         try:
-                            os.rename(self.path, target)
+                            rename_path(self.path, target)
                             v = self.win.view()
                             from PySide6.QtCore import QTimer
                             QTimer.singleShot(300, lambda: v.select_names([new_name]))

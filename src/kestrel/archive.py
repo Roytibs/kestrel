@@ -115,14 +115,26 @@ class Cancelled(Exception):
     pass
 
 
+def _root(paths) -> str:
+    """The folder names in the archive are relative to: the common parent of the selection
+    (search results may come from several folders, and two "README.md" must not collide)."""
+    return os.path.commonpath([os.path.dirname(os.path.normpath(p)) for p in paths])
+
+
+def _raise(err):
+    raise err
+
+
 def _walk(paths):
-    """(absolute path, name in archive) for each file/folder, relative to the parent folder."""
+    """(absolute path, name in archive) for each file/folder, relative to the common parent.
+    An unreadable folder stops the compression: an archive silently missing it could be
+    trusted, and the originals deleted."""
+    root = _root(paths)
     for p in paths:
         p = os.path.normpath(p)
-        root = os.path.dirname(p)
         yield p, os.path.relpath(p, root)
         if os.path.isdir(p) and not os.path.islink(p):
-            for d, dirs, files in os.walk(p):
+            for d, dirs, files in os.walk(p, onerror=_raise):
                 dirs.sort()
                 for n in sorted(dirs) + sorted(files):
                     full = os.path.join(d, n)
@@ -144,9 +156,12 @@ def compress(paths: list[str], dest: str, fmt: str, progress=None, cancelled=lam
             raise Cancelled()
     try:
         if fmt == "zip":
-            with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED, compresslevel=6,
+                                 strict_timestamps=False) as zf:   # files dated before 1980 too
                 for full, arc in entries:
                     tick(arc)
+                    # zip names are UTF-8: a name in another encoding is kept readable
+                    arc = os.fsencode(arc).decode("utf-8", "backslashreplace")
                     if os.path.islink(full):
                         info = zipfile.ZipInfo(arc)
                         info.create_system = 3
@@ -154,6 +169,8 @@ def compress(paths: list[str], dest: str, fmt: str, progress=None, cancelled=lam
                         zf.writestr(info, os.readlink(full))
                     elif os.path.isdir(full):
                         zf.write(full, arc + "/")
+                    elif not stat.S_ISREG(os.stat(full).st_mode):
+                        continue   # a pipe or device: zip cannot hold it (reading a pipe hangs)
                     else:
                         zf.write(full, arc)
                         tick(arc, os.path.getsize(full))
@@ -168,9 +185,11 @@ def compress(paths: list[str], dest: str, fmt: str, progress=None, cancelled=lam
             exe = seven_zip()
             if not exe:
                 raise OSError(tr("7-Zip n'est pas installé (paquet 7zip ou p7zip)"))
-            root = os.path.dirname(os.path.normpath(paths[0]))
-            names = [os.path.basename(os.path.normpath(p)) for p in paths]
-            _run_tool([exe, "a", "-t7z", "-y", "-bsp1", dest, "--", *names], root, progress, cancelled, total)
+            root = _root(paths)
+            names = [os.path.relpath(os.path.normpath(p), root) for p in paths]
+            # -spd: names are names, not wildcards ("a*"); -snl: links stored as links, like zip/tar
+            _run_tool([exe, "a", "-t7z", "-y", "-bsp1", "-spd", "-snl", dest, "--", *names],
+                      root, progress, cancelled, total)
         else:
             raise ValueError(tr("format inconnu : {fmt}", fmt=fmt))
     except BaseException:
@@ -243,7 +262,8 @@ def _extract_raw(archive: str, out: str, progress, cancelled):
                     continue
                 zf.extract(info, out)
                 if mode and not info.is_dir():
-                    os.chmod(target, stat.S_IMODE(mode) | stat.S_IRUSR)
+                    # rights only: no setuid, setgid or sticky bit from an archive
+                    os.chmod(target, (stat.S_IMODE(mode) & 0o777) | stat.S_IRUSR)
                 done += info.file_size
         return
     try:
@@ -299,6 +319,9 @@ def extract(archive: str, dest_dir: str, subfolder: str = "auto", progress=None,
             shutil.move(src, dst)
         else:
             dst = unique_dest(dest_dir, archive_stem(archive))
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(tmp, 0o777 & ~umask)   # mkdtemp made it private (0700)
             os.rename(tmp, dst)
             tmp = None
         return dst

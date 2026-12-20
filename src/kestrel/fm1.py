@@ -41,9 +41,10 @@ def to_path(uri: str) -> str | None:
     if uri.startswith("/"):
         return uri
     u = urlparse(uri)
-    if u.scheme != "file":
+    if u.scheme != "file" or u.netloc not in ("", "localhost"):   # another machine's file: not here
         return None
-    return unquote(u.path) or None
+    path = unquote(u.path, errors="surrogateescape")
+    return "/" + os.path.normpath(path).lstrip("/") if path.startswith("/") else None
 
 
 @ClassInfo({"D-Bus Interface": INTERFACE})

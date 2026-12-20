@@ -478,7 +478,8 @@ class ActionDelegate(QStyledItemDelegate):
             x_right -= 28 + 10
         elif self._has_switches(index.model()):
             x_right -= 28 + 10   # keep the shortcut chips in one column
-        chips = [s.toString() for s in act.shortcuts() if not s.isEmpty()]
+        from .widgets import seq_text   # here: widgets imports look, which imports this module
+        chips = [seq_text(s) for s in act.shortcuts() if not s.isEmpty()]
         for sc in reversed(chips[:3]):
             w = small.horizontalAdvance(sc) + 14
             cr = QRectF(x_right - w, r.center().y() - 10, w, 20)

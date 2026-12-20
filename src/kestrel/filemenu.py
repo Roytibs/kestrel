@@ -84,7 +84,7 @@ class FileMenuMixin:
             from .properties import default_app
             app = default_app(mt.name())
             if app is not None:
-                items.append(T_(tr("Ouvrir avec {app}", app=app.name), lambda: self._launch(app, paths), qicon=app.qicon()))
+                items.append(T_(tr("Ouvrir avec {app}", app=app.name), lambda: self._launch_app(app, paths), qicon=app.qicon()))
             else:
                 items.append(a["open"])
         items.append(T_(tr("Ouvrir avec"), menu=self._open_with_menu(paths, holder), icon="app"))
@@ -98,7 +98,7 @@ class FileMenuMixin:
         items.append(T_(tr("Compresser"), menu=self._compress_menu(paths, holder), icon="archive"))
         if all(archive.is_archive(p) for p in paths):
             items.append(T_(tr("Extraire"), menu=self._extract_menu(paths, holder), icon="extract"))
-        if tags.supported(paths[0]):
+        if tags.supported(paths[0]) and not any(os.path.islink(p) for p in paths):
             items.append(T_(tr("Attribuer des étiquettes"), menu=self._tags_menu(paths, holder), icon="tag"))
         share = self._share_menu(paths, holder)
         if share is not None:
@@ -108,7 +108,7 @@ class FileMenuMixin:
         items += [None, a["props"]]
         return items
 
-    def _launch(self, app, paths):
+    def _launch_app(self, app, paths):
         """Launch an application on paths, warning on failure."""
         if not app.launch(paths):
             QMessageBox.warning(self, APP_NAME, tr("Impossible de lancer {app}.", app=app.name))
@@ -136,7 +136,7 @@ class FileMenuMixin:
             rec.insert(0, dflt)
         for app in rec[:14]:
             act = m.addAction(app.qicon(), app.name + (tr("  (par défaut)") if dflt is not None and app.id == dflt.id else ""))
-            act.triggered.connect(lambda _=False, app=app: QTimer.singleShot(0, lambda: self._launch(app, paths)))
+            act.triggered.connect(lambda _=False, app=app: QTimer.singleShot(0, lambda: self._launch_app(app, paths)))
         if rec:
             m.addSeparator()
         m.addAction(ui_icon("app"), tr("Autre application…")).triggered.connect(
@@ -181,7 +181,7 @@ class FileMenuMixin:
             if t not in known:
                 known.append(t)
         for t in sorted(known, key=str.lower):
-            act = m.addAction(t)
+            act = m.addAction(t.replace("&", "&&"))
             act.setCheckable(True)
             act.setChecked(t in on_all)
             act.toggled.connect(lambda on, t=t: self._apply_tag(paths, t, on))
@@ -221,7 +221,7 @@ class FileMenuMixin:
             m.addAction(ui_icon("mail"), tr("Envoyer par courriel…")).triggered.connect(
                 lambda: QTimer.singleShot(0, lambda: self._send_mail(files)))
         for dev_id, name in self._kdeconnect_devices():
-            m.addAction(ui_icon("phone"), tr("Envoyer vers {device} (KDE Connect)", device=name)).triggered.connect(
+            m.addAction(ui_icon("phone"), tr("Envoyer vers {device} (KDE Connect)", device=name.replace("&", "&&"))).triggered.connect(
                 lambda _=False, d=dev_id, n=name: QTimer.singleShot(0, lambda: self._send_kdeconnect(d, n, files)))
         m.addAction(ui_icon("copy"), tr("Copier le chemin")).triggered.connect(lambda: self.acts["copypath"].trigger())
         return m

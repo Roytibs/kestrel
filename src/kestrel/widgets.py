@@ -2,6 +2,7 @@
 the filling column, window corners and controls, the drop overlay."""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 
@@ -44,11 +45,19 @@ def _system_open(path: str):
 
 def shortcut_text(act) -> str:
     """An action's first shortcut as shown to the user ("" if none)."""
-    seq = act.shortcut() if act is not None else None
+    return seq_text(act.shortcut() if act is not None else None)
+
+
+def seq_text(seq) -> str:
+    """A key sequence as shown to the user, with the keys' names in the interface language
+    ("Maj+Suppr" in French; "Ctrl++" and "Ctrl+;" kept whole)."""
     if seq is None or seq.isEmpty():
         return ""
-    parts = seq.toString(QKeySequence.PortableText).split("+")
-    return "+".join(_KEY_NAMES.get(x, x) for x in parts) if parts != ["", ""] else "+"
+    out = []
+    for i in range(seq.count()):
+        t = QKeySequence(seq[i]).toString(QKeySequence.PortableText)
+        out.append("+".join(_KEY_NAMES.get(x, x) for x in re.split(r"\+(?=.)", t)))
+    return ", ".join(out)
 
 
 _KEY_NAMES = {"Left": "←", "Right": "→", "Up": "↑", "Down": "↓", "Shift": tr("Maj"), "Space": tr("Espace"),

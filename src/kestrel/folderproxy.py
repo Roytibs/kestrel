@@ -24,6 +24,7 @@ class FolderProxy(QSortFilterProxyModel):
         self.root_path = ""
         self.pattern = ""
         self.hide_dirs = False
+        self.file_filter = None   # name -> bool, for files (file chooser)
         self.mixed = False  # False = dossiers d'abord
         self.setDynamicSortFilter(True)
         self._cache: dict = {}
@@ -191,6 +192,11 @@ class FolderProxy(QSortFilterProxyModel):
 
     def filterAcceptsRow(self, row, parent):
         """Accept rows of the root folder matching the pattern (and folder visibility)."""
+        if self.file_filter is not None:   # the file chooser's type filter: files only, at every level
+            src = self.sourceModel()
+            idx = src.index(row, 0, parent)
+            if not src.isDir(idx) and not self.file_filter(src.fileName(idx)):
+                return False
         if not self.pattern and not self.hide_dirs:  # nothing to filter: the common case
             return True
         src = self.sourceModel()

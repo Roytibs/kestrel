@@ -571,6 +571,16 @@ fmt_line = next(l for l in log.splitlines() if "Block.Format" in l)
 print("formatage :", fmt_line)
 assert "/org/freedesktop/UDisks2/block_devices/sdb1" in fmt_line and "exfat" in fmt_line and "NOUVELLE" in fmt_line
 assert not _D.can_format(_D.Device({"mountpoints": ["/"], "path": "/dev/vda1"}, {}))[0]
+# éjecter une partition de données d'une carte SD / eMMC qui porte aussi le système :
+# seulement elle, jamais /boot ni / , et pas de mise hors tension
+_sd = _D.list_devices({"blockdevices": [{"name": "mmcblk0", "path": "/dev/mmcblk0", "type": "disk", "rm": True,
+    "children": [{"name": "mmcblk0p1", "path": "/dev/mmcblk0p1", "type": "part", "fstype": "vfat", "mountpoints": ["/boot"]},
+                 {"name": "mmcblk0p2", "path": "/dev/mmcblk0p2", "type": "part", "fstype": "ext4", "mountpoints": ["/"]},
+                 {"name": "mmcblk0p3", "path": "/dev/mmcblk0p3", "type": "part", "fstype": "exfat", "label": "DATA",
+                  "mountpoints": ["/run/media/u/DATA"]}]}]})
+_data = next(d for d in _sd if d.label == "DATA")
+_cmds = _D.eject_cmds(_data, _sd)
+assert all("/dev/mmcblk0p3" in c for c in _cmds) and not any("power-off" in c for c in _cmds), _cmds
 print("périphériques OK")
 w.close()
 print("TOUS LES TESTS OK")

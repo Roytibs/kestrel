@@ -11,7 +11,7 @@ from PySide6.QtGui import QAction, QCursor, QDrag, QIcon, QMouseEvent
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QMenu, QSizePolicy, QStackedWidget,
                                QTabBar, QVBoxLayout, QWidget)
 
-from .core import HOME
+from .core import HOME, readable_folder
 from .i18n import tr
 from .look import T, icon_for, ui_icon
 from .folderview import FolderView
@@ -44,6 +44,7 @@ def read_tab_payload(data) -> dict | None:
         return d if isinstance(d, dict) and "pane" in d else None
     except (ValueError, UnicodeDecodeError):
         return None
+
 
 
 
@@ -179,7 +180,10 @@ class Pane(QWidget):
         self.stack.setCurrentIndex(self.bar.currentIndex())
 
     def new_tab(self, path: str, focus: bool = True, history=None) -> FolderView:
-        """Open a new tab on path, optionally restoring its history, and wire its signals."""
+        """Open a new tab on path, optionally restoring its history, and wire its signals.
+        A missing or unreadable folder gives way to its nearest readable parent: a tab on no
+        folder would make New folder, Paste… act on the process's working directory."""
+        path = readable_folder(path)
         v = FolderView(path, self.win.settings)
         if history:
             v.history, v.hpos = list(history[0]), history[1]
@@ -265,7 +269,8 @@ class Pane(QWidget):
                 self.win.toggle_split(False)
                 return self.close_tab(self.indexOf(v), force=force)
             return False
-        self.win.remember_closed(v)
+        if not force:   # forced closes are tab moves: nothing to reopen
+            self.win.remember_closed(v)
         self.bar.removeTab(i)
         self.stack.removeWidget(v)
         self.stack.setCurrentIndex(self.bar.currentIndex())

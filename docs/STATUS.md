@@ -49,7 +49,20 @@ Everything in the README's feature list is implemented and in daily use. The hea
 - tab and rename behaviour;
 - previews and the search in contents;
 - the shortcut editor;
-- the Options window and the main menu.
+- the Options window and the main menu, including the default file manager option
+  (org.freedesktop.FileManager1 under a test name, the activation file, the folder
+  association), and the file chooser for other applications (the dialog in every mode, the
+  portal configuration turned on and off, the hand-back when Kestrel cannot start).
+
+Kestrel can be the desktop's file manager (Options → System): folders and other
+applications' "Show in folder" requests (Firefox's downloads) open in Kestrel. Checked with
+Firefox on KDE Plasma (Wayland) in December 2026.
+
+Kestrel can also be the file chooser of other applications (Options → System): "Open…" and
+"Save as…" of the applications using the desktop portal. Checked end to end against the real
+xdg-desktop-portal 1.22 on an isolated bus (open, save, folder, cancel, close, activation from
+sources and from the AppImage, restart after idle, hand-back when the AppImage is gone); not
+yet seen on a real Wayland screen.
 
 ## Known issues
 
@@ -57,6 +70,12 @@ Everything in the README's feature list is implemented and in daily use. The hea
 - GPU rendering and the native title bar only take effect after a restart (the theme changes
   at once, in every Kestrel window). A language change offers to restart Kestrel at once,
   reopening the same tabs.
+
+- The file chooser is a separate window: on Wayland it cannot be attached to the
+  application's window (the portal's `wayland:` handle needs xdg-foreign, which Qt does not
+  expose), so it is neither modal to it nor centred on it. On X11 it is.
+- Thumbnails of files whose name is not valid UTF-8 are not shown (Qt cannot open such paths;
+  reading the bytes in Python would fix it).
 
 ### Possible UI freezes
 - Opening a folder of 60,000 entries still pauses the UI once: ~70 ms in the list and icon
@@ -72,13 +91,17 @@ Everything in the README's feature list is implemented and in daily use. The hea
   Tests that wait for background work use a wait that sleeps between event-loop passes.
 
 ### Code health
-- `properties.py` (~1,200 lines) and `app.py` (~1,000) are the largest modules; `look.py` is
-  split into five.
+- `properties.py` (~1,250 lines) and `app.py` (~1,000) are the largest modules. `look.py` is
+  split into five; the window's desktop side (new window, restart, install, default file
+  manager) is in `desktop.py`.
 
 ### Packaging
-- The AppImage has no QtPdf (not in the pip wheels): PDF pages are images, without text
-  selection (see [BUILDING.md](BUILDING.md)).
+- The AppImage bundles Qt's PDF library (since 1.5.24) for the PDF image plugin, but not the
+  QtPdf Python module (not in the pip wheels): PDF pages are images, without text selection
+  (see [BUILDING.md](BUILDING.md)).
 
 ## Ideas
 
-- None pending: the list from 1.5.20 is done.
+- `kestrel FOLDER` while Kestrel runs could open a tab in that window instead of a new one.
+- Trash: restore and empty from Kestrel; list the trashes of other drives.
+- Archives: ask for the password of protected archives; progress and cancel inside one big file.

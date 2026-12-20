@@ -13,4 +13,4 @@ dependencies = ["PySide6-Essentials>=6.5"]
 kestrel = "kestrel:main"
 
 [tool.setuptools.package-data]
-kestrel = ["*.png", "*.svg"]
+kestrel = ["*.png", "*.svg", "vendor/jeepney/LICENSE"]

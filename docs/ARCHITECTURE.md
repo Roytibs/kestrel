@@ -38,6 +38,11 @@ modules by part, without behaviour changes:
 | `app.py` | `MainWindow` (window, actions, panes, settings, session), `apply_theme()`, `main()` |
 | `filemenu.py` | `FileMenuMixin`: the file context menu and its submenus (open with, tags, share…) |
 | `fileactions.py` | `FileActionsMixin`: clipboard, file operations, new items, archives, devices |
+| `desktop.py` | `DesktopMixin`: launching Kestrel again (new window, restart), install, being the default file manager |
+| `fm1.py` | the `org.freedesktop.FileManager1` D-Bus object, its activation file and the folder association |
+| `portal.py` | the `org.freedesktop.impl.portal.FileChooser` backend: `PortalServer` (bus name, calls → `Request` objects, replies) and the portal configuration (`kestrel.portal`, `<desktop>-portals.conf`, activation file with its self-healing check) |
+| `chooser.py` | `FileChooserDialog` (places, a `FolderView`, name, type filter, choices) and `run_portal`, the `kestrel --portal` process |
+| `vendor/jeepney/` | jeepney 0.9.0 (MIT), pure-Python D-Bus: the portal methods take and return nested types (`u`, `a(sa(us))`…) that PySide6's QtDBus can neither decode nor build |
 
 `MainWindow` and `FolderView` inherit their mixins (plain classes listed before the Qt base),
 so `self` is the window or the tab in every method, wherever it is written.

@@ -1,10 +1,13 @@
 """Kestrel — customisable keyboard shortcuts: storage in the settings and the editing dialog.
 
 Each action keeps its built-in shortcuts (``defaults``). A changed action is stored under
-``shortcuts/<action key>`` as the portable text of its sequences joined by ";" (an empty value
-means "no shortcut"); actions not stored use their defaults.
+``shortcuts/<action key>`` as a JSON list of the portable texts of its sequences (an empty
+list means "no shortcut"); actions not stored use their defaults. Older versions joined the
+texts with ";", which a ";" key made ambiguous: such values are still read.
 """
 from __future__ import annotations
+
+import json
 
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QColor, QKeySequence
@@ -22,8 +25,26 @@ def _text(seqs) -> str:
     return ";".join(s.toString(QKeySequence.PortableText) for s in seqs if not s.isEmpty())
 
 
+def _store(seqs) -> str:
+    """The stored value: a JSON list, so that no key (";" "+" ",") can be mistaken for a separator."""
+    return json.dumps([s.toString(QKeySequence.PortableText) for s in seqs if not s.isEmpty()])
+
+
 def _seqs(text: str) -> list[QKeySequence]:
-    return [QKeySequence(t) for t in text.split(";") if t]
+    """Sequences from a stored value: a JSON list, or the older ";"-joined text."""
+    if text.startswith("["):
+        try:
+            return [QKeySequence(t) for t in json.loads(text) if isinstance(t, str) and t]
+        except ValueError:
+            pass
+    # older text: an empty piece after "Ctrl+" was the ";" key itself ("Ctrl+;" → "Ctrl+", "")
+    out = []
+    for piece in text.split(";"):
+        if piece:
+            out.append(piece)
+        elif out and out[-1].endswith("+"):
+            out[-1] += ";"
+    return [QKeySequence(t) for t in out]
 
 
 def stored(settings: QSettings) -> dict[str, list[QKeySequence]]:
@@ -51,7 +72,7 @@ def save(settings: QSettings, chosen: dict[str, list[QKeySequence]], defaults: d
     settings.beginGroup(GROUP)
     for key, seqs in chosen.items():
         if _text(seqs) != _text(defaults.get(key, [])):
-            settings.setValue(key, _text(seqs))
+            settings.setValue(key, _store(seqs))
     settings.endGroup()
 
 

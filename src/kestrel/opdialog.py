@@ -176,7 +176,8 @@ class FileOpDialog(QDialog):
             self.amount.setText(tr("{done} sur {total}", done=human_size(done), total=human_size(total)))
         elif ftotal:
             self.bar.setValue(int(1000 * fdone / ftotal))
-            self.amount.setText(tr("{done} sur {total} éléments", done=_count(fdone), total=_count(ftotal)))
+            self.amount.setText(tr_n(ftotal, "{done} sur {total} élément", "{done} sur {total} éléments",
+                                     done=_count(fdone), total=_count(ftotal)))
         pct = self.bar.value() // 10
         pct_text = tr("{pct} %", pct=pct)
         if self.percent.text() != pct_text:
@@ -202,7 +203,7 @@ class FileOpDialog(QDialog):
             self.speed.setText(f"{human_size(int(rate))}/s")
             self.graph.add(rate)
         else:
-            self.speed.setText(tr("{rate} éléments/s", rate=_count(round(rate))))
+            self.speed.setText(tr_n(round(rate), "{rate} élément/s", "{rate} éléments/s", rate=_count(round(rate))))
         self.left.setText(tr("Reste environ {time}", time=_duration(remaining / rate)) if rate > 0 and remaining > 0 else "")
 
     def finish(self):

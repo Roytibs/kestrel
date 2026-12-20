@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import os
 import threading
 
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QByteArray, QEvent, QPoint, QSize, Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (QApplication, QFrame, QLabel, QLineEdit, QListWidget,
                                QListWidgetItem, QMenu, QVBoxLayout)
@@ -157,6 +157,9 @@ class GoToPicker(QuickPicker):
 
             def run():
                 rows = index.search(text, stale=lambda: gen != self._search_gen)
+                # entries deleted since the index was built are left out (checked here, in the
+                # thread: a slow network mount never holds the window)
+                rows = [r for r in rows if gen == self._search_gen and os.path.lexists(r[0])]
                 try:
                     self._found.emit(gen, text, rows)
                 except RuntimeError:   # picker deleted meanwhile
@@ -200,7 +203,8 @@ class GoToPicker(QuickPicker):
         for path, is_dir in rows:
             name = os.path.basename(path.rstrip("/")) or path
             it = QListWidgetItem(icon_for(path, is_dir), f"{name}     {pretty_path(os.path.dirname(path))}")
-            it.setData(Qt.UserRole, path)
+            # as bytes: a name that is not UTF-8 would not survive a Qt string
+            it.setData(Qt.UserRole, QByteArray(os.fsencode(path)))
             it.setToolTip(path)
             self.list.addItem(it)
         if self.list.count():
@@ -209,6 +213,8 @@ class GoToPicker(QuickPicker):
 
     def on_choose(self, path):
         """Go to the chosen path (new tab with Ctrl)."""
+        if isinstance(path, (QByteArray, bytes)):
+            path = os.fsdecode(bytes(path))
         self.win.go_to(path, bool(QApplication.keyboardModifiers() & Qt.ControlModifier))
 
     def on_enter_text(self, text):

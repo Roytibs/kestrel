@@ -199,6 +199,11 @@ class OptionsDialog(QDialog):
                  tr("Les dossiers ouverts depuis les autres applications s'ouvrent dans Kestrel, "
                     "avec le fichier sélectionné (par exemple « Afficher dans le dossier » des "
                     "téléchargements de Firefox)."))
+        p.switch(tr("Sélecteur de fichiers des autres applications"), s.value("fileChooser", False, bool),
+                 win.set_file_chooser,
+                 tr("« Ouvrir… » et « Enregistrer sous… » des applications qui passent par le portail du "
+                    "bureau (applications GTK et Flatpak, Firefox…) s'ouvrent dans Kestrel. Les "
+                    "applications KDE gardent leur propre fenêtre."))
         p.button(tr("Installer / intégrer au système…"), "download", lambda: win.offer_install(force=True))
         p.button(tr("Désinstaller Kestrel"), "trash", win.do_uninstall)
         p.end()

@@ -228,7 +228,11 @@ def unmount_cmd(dev: Device) -> list[str]:
 
 def eject_cmds(dev: Device, devices: list[Device]) -> list[list[str]]:
     """Safely remove: unmount every partition of the disk, then power it off."""
-    cmds = [unmount_cmd(p) for p in partitions_of(dev.disk, devices) if p.mountpoints]
+    parts = partitions_of(dev.disk, devices)
+    if any(p.system for p in parts):
+        # the disk also holds the system (eMMC / SD card): only this volume, never power off
+        return [unmount_cmd(dev)] if dev.mountpoints and not dev.system else []
+    cmds = [unmount_cmd(p) for p in parts if p.mountpoints]
     if not cmds:
         cmds = [unmount_cmd(dev)] if dev.mountpoints else []
     if dev.removable:

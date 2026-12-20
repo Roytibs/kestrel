@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QHe
                                QLineEdit, QListView, QMenu, QMessageBox, QStackedWidget,
                                QToolButton, QTreeWidget, QVBoxLayout, QWidget)
 
-from .core import APP_NAME, HOME, human_size, pretty_path
+from .core import APP_NAME, HOME, human_size, pretty_path, readable_folder
 from .i18n import tr, tr_n
 from .dirmodel import DirModel
 from .folderproxy import FolderProxy
@@ -61,6 +61,7 @@ class FolderView(FolderSearchMixin, QWidget):
         """Build the toolbar, the three folder views, the results list and the bottom bar, then open path."""
         super().__init__(parent)
         self.settings = settings
+        self.file_opener = None   # in the file chooser: called with the files to "open" (choose)
         self.history: list[str] = []
         self.hpos = -1
         self._expanded_memory: dict[str, list[str]] = {}   # folder -> unfolded subfolders (tree mode)
@@ -71,12 +72,13 @@ class FolderView(FolderSearchMixin, QWidget):
         self._search_token = 0
         self._results_on = False
         self.level = settings.value("viewLevel", 50 if settings.value("viewMode", 0, int) else 0, int)
-        self.user_hidden = {int(c) for c in (settings.value("hiddenCols", [], list) or [])}
+        self.user_hidden = {int(c) for c in (settings.value("hiddenCols", [], list) or []) if str(c).isdigit()}
 
         self.model = DirModel(self)
         self.model.stats_get = lambda p: services()["stats"].cache.get(p)
         self.model.drop_handler = lambda op, paths, dst: self.dropRequested.emit(op, paths, dst)
         self.model.renameFailed.connect(lambda msg: self.toast(msg, 5000))
+        self.model.rootGone.connect(self._root_gone)
         self.apply_hidden(settings.value("showHidden", False, bool))
         self.proxy = FolderProxy(self)
         self.proxy.setSourceModel(self.model)
@@ -643,7 +645,7 @@ class FolderView(FolderSearchMixin, QWidget):
         for v in self.folder_views:
             v.setRootIndex(root)
         self.pathbar.set_path(path)
-        if record:
+        if record and not (0 <= self.hpos < len(self.history) and self.history[self.hpos] == path):
             del self.history[self.hpos + 1:]
             self.history.append(path)
             self.hpos = len(self.history) - 1
@@ -671,8 +673,20 @@ class FolderView(FolderSearchMixin, QWidget):
         if self.locked:
             self.openFocusedRequested.emit(self.history[i])
             return
+        old = self.hpos
         self.hpos = i
         self.navigate(self.history[i], record=False)
+        if self.current != self.history[i]:   # the folder is gone: stay where we were
+            self.hpos = old
+            self._update_buttons()
+
+    def _root_gone(self, path):
+        """The folder shown was deleted or moved: go to its nearest readable parent."""
+        if path != self.current:
+            return
+        parent = readable_folder(os.path.dirname(path.rstrip("/")) or "/")
+        self.navigate(parent, force=True)   # force: a locked tab moves too (no new tab)
+        self.toast(tr("Le dossier « {name} » n'existe plus", name=os.path.basename(path.rstrip("/")) or path), 5000)
 
     def _dir_loaded(self, path):
         """Finish setup once the model has loaded the current folder."""
@@ -734,8 +748,14 @@ class FolderView(FolderSearchMixin, QWidget):
         services()["stats"].forget_under(self.current)
         services()["thumbs"].forget_under(self.current)
         p = self.current
+        names = [] if self._results_on else [os.path.basename(x) for x in self.selected_paths()]
+        text = self.filter.text()
         self.model.setRootPath("")
         self.navigate(p, record=False, force=True)
+        if text:
+            self.filter.setText(text)
+        if names:
+            self._pending_select = names
 
     def _update_buttons(self):
         """Enable or disable the back/forward/up buttons."""
@@ -753,6 +773,8 @@ class FolderView(FolderSearchMixin, QWidget):
             else:
                 self.navigate(path)
                 self.view().setFocus()
+        elif self.file_opener is not None:
+            self.file_opener([path])
         else:
             open_files([path], _system_open)
 
@@ -765,7 +787,10 @@ class FolderView(FolderSearchMixin, QWidget):
         sel = self.selected_paths()
         files = [p for p in sel if not os.path.isdir(p)]
         if len(sel) > 1 and files and len(files) == len(sel):
-            open_files(files, _system_open)
+            if self.file_opener is not None:
+                self.file_opener(files)
+            else:
+                open_files(files, _system_open)
             return
         self._open_path(self.current_path())
 
@@ -846,6 +871,8 @@ class FolderView(FolderSearchMixin, QWidget):
                     path = self.model.filePath(self.proxy.mapToSource(idx))
                     if os.path.isdir(path):
                         self.openRequested.emit(path)
+                    elif self.file_opener is not None:
+                        self.file_opener([path])
                     else:
                         open_files([path], _system_open)
                 else:

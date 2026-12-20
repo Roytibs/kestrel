@@ -35,6 +35,23 @@ def _tool(icon, tip, slot, checkable=False):
     return b
 
 
+
+def decode_text(data: bytes) -> str | None:
+    """The text of a file's first bytes, or None if it does not look like text. UTF-8 first;
+    UTF-16 with its byte order mark; else Windows-1252 / Latin-1 (old French text files)."""
+    if not data:
+        return None
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data[: len(data) // 2 * 2].decode("utf-16", errors="replace")
+    if b"\x00" in data[:8192]:
+        return None
+    txt = data.decode("utf-8", errors="replace")
+    if txt.count("\ufffd") < max(8, len(txt) // 50):
+        return txt
+    alt = data.decode("cp1252", errors="replace")
+    controls = sum(1 for c in alt if ord(c) < 32 and c not in "\t\n\r\f")
+    return alt if controls < max(8, len(alt) // 100) else None
+
 class ImageViewer(QGraphicsView):
     """Image with mouse-wheel zoom, automatic fit and 1:1."""
     zoomChanged = Signal(float)
@@ -353,13 +370,21 @@ class Inspector(QFrame):
         except OSError as e:
             self._set_rows([(tr("Erreur"), str(e))])
             return
+        try:
+            target = os.stat(path)   # a link: what it points to (size, preview)
+        except OSError:
+            target = st             # broken link
+        regular = stat.S_ISREG(target.st_mode)
         mt = self.mime.mimeTypeForFile(path)
         bt = fi.birthTime()
         rows = [(tr("Chemin"), os.path.dirname(path) or "/"),
                 (tr("Type"), tr("Dossier") if fi.isDir() else (mt.comment() or mt.name()))]
         if not fi.isDir():
-            rows.append((tr("Taille"), tr("{size}  ({bytes} octets)", size=human_size(st.st_size),
-                                         bytes=_grouped(st.st_size))))
+            if target.st_size < 1024:   # "1 o (1 octet)" says the same twice
+                rows.append((tr("Taille"), tr_n(target.st_size, "{n} octet", "{n} octets")))
+            else:
+                rows.append((tr("Taille"), tr("{size}  ({bytes} octets)", size=human_size(target.st_size),
+                                             bytes=_grouped(target.st_size))))
         if bt.isValid():
             rows.append((tr("Créé le"), bt.toString(date_format())))
         rows.append((tr("Modifié le"), _dt.datetime.fromtimestamp(st.st_mtime).strftime(date_strftime())))
@@ -385,6 +410,12 @@ class Inspector(QFrame):
                 self.listing.addItem(QListWidgetItem(icon_for(e.path, is_dir), e.name))
             self.stack.setCurrentWidget(self.listing)
             self._image_tools(False)
+            return
+        if not regular:   # pipe, socket, device, broken link: reading it could block for ever
+            self._set_rows(rows)
+            self._image_tools(False)
+            self.big.setPixmap(icon_for(path, False).pixmap(112, 112))
+            self.stack.setCurrentWidget(self.big)
             return
         if PdfPreview is not None and mt.name() == "application/pdf" and self.pdf.load(path):
             rows.insert(3, (tr("Pages"), str(self.pdf.pages())))
@@ -416,40 +447,39 @@ class Inspector(QFrame):
             self.stack.setCurrentWidget(self.audio)
             return
         self._set_rows(rows)
-        if stat.S_ISREG(st.st_mode):
+        if regular:
             try:
                 with open(path, "rb") as fh:
                     data = fh.read(300_000)
             except OSError:
                 data = b""
-            if data and b"\x00" not in data[:8192]:
-                txt = data.decode("utf-8", errors="replace")
-                if txt.count("�") < max(8, len(txt) // 50):
-                    if self._highlighter is not None:
-                        self._highlighter.setDocument(None)
-                        self._highlighter = None
-                    self.text.setPlainText(txt)
-                    lang = language_of(path, txt[:200].split("\n", 1)[0])
-                    if lang and len(txt) < 200_000:
-                        self._highlighter = CodeHighlighter(self.text.document(), lang)
-                    block = self.text.document().findBlockByNumber(self.find_line - 1) if self.find_line else None
-                    if block is not None and block.isValid():
-                        # the chosen matching line: the searched text on it selected, in view
-                        self.text.setTextCursor(QTextCursor(block))
-                        if not (self.find_text and self.text.find(self.find_text)
-                                and self.text.textCursor().blockNumber() == block.blockNumber()):
-                            c = QTextCursor(block)
-                            c.select(QTextCursor.LineUnderCursor)
-                            self.text.setTextCursor(c)
-                        self.text.centerCursor()
-                        self._scroll_left_if_visible()
-                    elif self.find_text and self.text.find(self.find_text):
-                        self.text.centerCursor()   # found text selected and in view
-                        self._scroll_left_if_visible()
-                    else:
-                        self.text.moveCursor(QTextCursor.Start)
-                    self.stack.setCurrentWidget(self.text)
-                    return
+            txt = decode_text(data)
+            if txt is not None:
+                if self._highlighter is not None:
+                    self._highlighter.setDocument(None)
+                    self._highlighter = None
+                self.text.setPlainText(txt)
+                lang = language_of(path, txt[:200].split("\n", 1)[0])
+                if lang and len(txt) < 200_000:
+                    self._highlighter = CodeHighlighter(self.text.document(), lang)
+                block = self.text.document().findBlockByNumber(self.find_line - 1) if self.find_line else None
+                if block is not None and block.isValid():
+                    # the chosen matching line: the searched text on it selected, in view
+                    self.text.setTextCursor(QTextCursor(block))
+                    if not (self.find_text and self.text.find(self.find_text)
+                            and self.text.textCursor().blockNumber() == block.blockNumber()):
+                        c = QTextCursor(block)
+                        c.select(QTextCursor.LineUnderCursor)
+                        self.text.setTextCursor(c)
+                    self.text.centerCursor()
+                    self._scroll_left_if_visible()
+                elif self.find_text and self.text.find(self.find_text):
+                    self.text.centerCursor()   # found text selected and in view
+                    self._scroll_left_if_visible()
+                else:
+                    self.text.moveCursor(QTextCursor.Start)
+                self.stack.setCurrentWidget(self.text)
+                return
         if ext_of(path) in VIDEO_EXTS and services()["thumbs"].can_preview(path):
             pm = services()["thumbs"].get(path)
             if pm is None:

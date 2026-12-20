@@ -1,9 +1,13 @@
 """File operations in the background: copy with byte progress, cancel in the middle of a large
 file, move within and across filesystems, trash, permanent delete, refused trash, and a UI that
 never freezes meanwhile. Run: QT_QPA_PLATFORM=offscreen python3 tests/test_fileops.py"""
-import os, sys, tempfile, time, shutil
+import os, stat, sys, threading, tempfile, time, shutil
 os.environ.setdefault("KESTREL_LANG", "fr")   # the checks read French texts
-tmp = tempfile.mkdtemp(dir=os.path.expanduser("~/.cache"))   # same disk as HOME (real rename), own trash inside
+import atexit, glob, shutil
+for old in glob.glob(os.path.expanduser("~/.cache/kestrel-test-*")):   # left by an interrupted run
+    shutil.rmtree(old, ignore_errors=True)
+tmp = tempfile.mkdtemp(prefix="kestrel-test-", dir=os.path.expanduser("~/.cache"))   # same disk as HOME (real rename), own trash inside
+atexit.register(shutil.rmtree, tmp, True)
 other = tempfile.mkdtemp()   # usually another filesystem (tmpfs): move = copy + delete
 os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache",
                   XDG_DATA_HOME=tmp + "/.local/share", KESTREL_INDEX_ROOTS=tmp)
@@ -143,6 +147,94 @@ check("fermeture acceptée : copie annulée, fil arrêté, pas de fichier partie
 # 8. menu contextuel sans attendre kdeconnect-cli
 t0 = time.perf_counter(); w._kdeconnect_devices(); dt = time.perf_counter() - t0
 check(f"liste KDE Connect lue sans attendre ({1000*dt:.1f} ms)", dt < 0.05)
+# 9. pièges des opérations (December 2026 bug hunt)
+from kestrel.core import FileOpWorker, natural_key
+R = os.path.join(tmp, "piege"); os.makedirs(R + "/real/sub")
+for i in range(3):
+    open(os.path.join(R, "real", f"p{i}.txt"), "w").write("précieux")
+os.symlink("real", R + "/link"); os.symlink("real/sub", R + "/inner")
+for op, dst in (("move", R + "/link"), ("copy", R + "/inner"), ("move", R + "/inner")):
+    wk = FileOpWorker(op, [R + "/real"], dst); errs = []; wk.done.connect(errs.extend); wk.run()
+    check(f"{op} d'un dossier dans un lien vers lui-même ({os.path.basename(dst)}) : refusé, rien perdu",
+          errs and sorted(os.listdir(R + "/real")) == ["p0.txt", "p1.txt", "p2.txt", "sub"]
+          and os.listdir(R + "/real/sub") == [])
+os.mkfifo(R + "/pipe"); os.makedirs(R + "/out")
+wk = FileOpWorker("copy", [R + "/pipe"], R + "/out"); done = []
+th = threading.Thread(target=lambda: (wk.run(), done.append(1))); th.start(); th.join(5)
+check("copie d'un tube nommé : ne bloque pas", done == [1] and stat.S_ISFIFO(os.lstat(R + "/out/pipe").st_mode))
+os.remove(R + "/pipe")
+check("tri : exposants et chiffres cerclés sans erreur, accents avec leur lettre",
+      sorted(["zèbre", "École", "Eric", "orange", "Œuvre", "cm2²", "①"], key=natural_key)
+      == ["①", "cm2²", "École", "Eric", "Œuvre", "orange", "zèbre"])
+# renommage par lot interrompu sur une rotation a→b→c→a : chaque fichier retrouve son nom et son contenu
+from kestrel.core import BatchRenameDialog
+RB = os.path.join(tmp, "rotation"); os.makedirs(RB)
+for n in "abc":
+    open(os.path.join(RB, n), "w").write("contenu " + n)
+dlg = BatchRenameDialog(w, [os.path.join(RB, n) for n in "abc"]); dlg._new = ["b", "c", "a"]
+real_rename, calls = os.rename, []
+def flaky(src, dst):
+    calls.append(1)
+    if ".kestrel-tmp" in src and len(calls) == 6:   # 3 to temporary names, then the 3rd final rename
+        raise OSError(28, "No space left on device")
+    real_rename(src, dst)
+QMessageBox.critical = staticmethod(lambda *a, **k: None)
+os.rename = flaky
+try:
+    dlg.apply()
+finally:
+    os.rename = real_rename
+check("renommage par lot interrompu : noms et contenus d'origine",
+      {n: open(os.path.join(RB, n)).read() for n in sorted(os.listdir(RB))} == {n: "contenu " + n for n in "abc"})
+# zip : deux noms non UTF-8 restent deux fichiers
+from kestrel import archive
+ZD = os.path.join(tmp, "zipnoms"); os.makedirs(ZD)
+for b, c in ((b"caf\xe9.txt", "1"), (b"caf\xe8.txt", "2")):
+    open(os.path.join(os.fsencode(ZD), b), "w").write(c)
+import zipfile
+archive.compress([ZD], os.path.join(tmp, "noms.zip"), "zip")
+names = zipfile.ZipFile(os.path.join(tmp, "noms.zip")).namelist()
+check(f"zip : noms non UTF-8 distincts ({names})", len([n for n in names if n.endswith(".txt")]) == 2)
+# renommer en changeant seulement la casse, sur un disque qui ignore la casse (clé USB FAT) :
+# le nouveau nom y désigne le même fichier, ce n'est pas un conflit. Simulé par un lien physique.
+from kestrel.core import name_taken
+CI = os.path.join(tmp, "casse"); os.makedirs(CI); open(CI + "/Photo.JPG", "w").close()
+os.link(CI + "/Photo.JPG", CI + "/photo.jpg"); open(CI + "/autre.jpg", "w").close()
+check("casse seule sur le même fichier : pas un conflit ; un autre fichier : conflit",
+      not name_taken(CI + "/Photo.JPG", CI + "/photo.jpg") and name_taken(CI + "/Photo.JPG", CI + "/autre.jpg")
+      and not name_taken(CI + "/Photo.JPG", CI + "/neuf.jpg"))
+# archives : deux fichiers de même nom venant d'une recherche restent deux fichiers ;
+# un dossier illisible arrête la compression au lieu de manquer en silence ; fichier daté de 1970
+AR = os.path.join(tmp, "arch"); os.makedirs(AR + "/a"); os.makedirs(AR + "/b")
+open(AR + "/a/README.md", "w").write("a"); open(AR + "/b/README.md", "w").write("b")
+archive.compress([AR + "/a/README.md", AR + "/b/README.md"], AR + "/r.zip", "zip")
+check("zip : deux README.md de dossiers différents gardés",
+      sorted(zipfile.ZipFile(AR + "/r.zip").namelist()) == ["a/README.md", "b/README.md"])
+os.makedirs(AR + "/p/secret"); open(AR + "/p/secret/f", "w").write("x"); os.chmod(AR + "/p/secret", 0)
+for fmt in ("zip", "tar.gz"):
+    try:
+        archive.compress([AR + "/p"], AR + "/p." + fmt, fmt); ok = False
+    except OSError:
+        ok = not os.path.exists(AR + "/p." + fmt)
+    check(f"{fmt} : un dossier illisible arrête la compression", ok)
+os.chmod(AR + "/p/secret", 0o755)
+os.utime(AR + "/p/secret/f", (0, 0))
+archive.compress([AR + "/p"], AR + "/vieux.zip", "zip")
+check("zip : fichier daté d'avant 1980 accepté", "p/secret/f" in zipfile.ZipFile(AR + "/vieux.zip").namelist())
+old = os.umask(0o022)
+with zipfile.ZipFile(AR + "/multi.zip", "w") as zf:
+    zf.writestr("x.txt", "x"); zf.writestr("y.txt", "y")
+r = archive.extract(AR + "/multi.zip", AR + "/out")
+os.umask(old)
+check(f"extraction : dossier créé avec les droits habituels ({oct(os.stat(r).st_mode & 0o777)})", os.stat(r).st_mode & 0o777 == 0o755)
+# Suppr dans la corbeille : suppression définitive, avec son .trashinfo
+from kestrel.core import trash_info
+TR = os.path.join(tmp, "Trash"); os.makedirs(TR + "/files"); os.makedirs(TR + "/info")
+open(TR + "/files/z.txt", "w").close(); open(TR + "/info/z.txt.trashinfo", "w").write("[Trash Info]\nPath=/x/z.txt\n")
+check("élément de la corbeille reconnu", trash_info(TR + "/files/z.txt") == TR + "/info/z.txt.trashinfo"
+      and not trash_info(os.path.join(tmp, "z.txt")))
+wk = FileOpWorker("delete", [TR + "/files/z.txt"]); wk.run()
+check("supprimé de la corbeille avec son .trashinfo", not os.listdir(TR + "/files") and not os.listdir(TR + "/info"))
 shutil.rmtree(tmp, ignore_errors=True)
 shutil.rmtree(other, ignore_errors=True)
 print("TOUS LES TESTS OK" if not fails else "ÉCHEC")

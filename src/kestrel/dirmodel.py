@@ -33,7 +33,7 @@ import time
 from PySide6.QtCore import (QAbstractTableModel, QDateTime, QDir, QFileInfo, QFileSystemWatcher,
                             QMimeData, QMimeDatabase, QModelIndex, Qt, QTimer, QUrl, Signal)
 
-from .core import natural_key
+from .core import into_itself, name_taken, natural_key, rename_path
 from .i18n import tr
 
 _DIR_TYPE = tr("Dossier")   # Type column text of folders
@@ -138,6 +138,7 @@ class DirModel(QAbstractTableModel):
     """Flat model of the current folder: listing, sorting, watching, renaming, drag and drop."""
     directoryLoaded = Signal(str)
     renameFailed = Signal(str)
+    rootGone = Signal(str)   # the folder shown was deleted or moved away
     _batch = Signal(int, str, object, bool, bool)  # generation, folder, raw entries, final, rescan
 
     def __init__(self, parent=None):
@@ -295,6 +296,7 @@ class DirModel(QAbstractTableModel):
                 self.beginResetModel()
                 self._all, self._rows, self._row_of = {}, [], {}
                 self.endResetModel()
+                self.rootGone.emit(path)
             return
         if isinstance(raw, _Prepared):
             self._add_prepared(raw)
@@ -426,6 +428,11 @@ class DirModel(QAbstractTableModel):
         for n, e in self._all.items():
             t = fresh[n]
             if t[1:] != e.signature():
+                if t[4] != e.mtime_ms and not e.is_dir:   # edited image: its preview is stale
+                    from .thumbs import SERVICES   # only if previews are in use
+                    thumbs = SERVICES.get("thumbs")
+                    if thumbs is not None:
+                        thumbs.forget(e.path)
                 e.is_dir, e.is_link, e.size, e.mtime_ms = t[1:]
                 e._type = e._birth = None
                 row = self._row_of.get(e.path)
@@ -784,17 +791,17 @@ class DirModel(QAbstractTableModel):
         if e is None or role != Qt.EditRole or index.column() != 0:
             return False
         new = str(value).strip()
-        if not new or new == e.name:
+        if not new or str(value) == e.name:   # unchanged, edge spaces included
             return False
         if "/" in new or new in (".", ".."):
             self.renameFailed.emit(tr("Nom invalide : « {name} »", name=new))
             return False
         dst = os.path.join(os.path.dirname(e.path), new)
-        if os.path.lexists(dst):
+        if name_taken(e.path, dst):
             self.renameFailed.emit(tr("« {name} » existe déjà", name=new))
             return False
         try:
-            os.rename(e.path, dst)
+            rename_path(e.path, dst)
         except OSError as err:
             self.renameFailed.emit(tr("Impossible de renommer : {error}", error=err.strerror or err))
             return False
@@ -863,7 +870,7 @@ class DirModel(QAbstractTableModel):
             if not u.isLocalFile():
                 continue
             p = u.toLocalFile().rstrip("/") or "/"
-            if os.path.dirname(p) == dst or p == dst or dst.startswith(p + "/"):
+            if os.path.dirname(p) == dst or p == dst or dst.startswith(p + "/") or into_itself(p, dst):
                 continue
             paths.append(p)
         if not paths:

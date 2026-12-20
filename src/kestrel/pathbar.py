@@ -165,8 +165,14 @@ class PathBar(QStackedWidget):
 
     def _entered(self):
         """Navigate to the typed path and return to breadcrumb mode."""
-        self.navigateRequested.emit(os.path.expanduser(self.edit.text().strip()))
+        text = self.edit.text().strip()
         self.setCurrentIndex(0)
+        if not text:
+            return
+        p = os.path.expanduser(text)
+        if not os.path.isabs(p):
+            p = os.path.join(self.path, p)
+        self.navigateRequested.emit(p)
 
     def eventFilter(self, obj, ev):
         """Enter edit mode on click; leave it on Escape or focus loss."""

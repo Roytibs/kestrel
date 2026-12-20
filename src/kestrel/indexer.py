@@ -65,7 +65,7 @@ def main():
             sys.stderr.write(f"n {len(dirs) + len(files)}\n")
             sys.stderr.flush()
     for suffix, items in ((".dirs", dirs), (".files", files)):
-        tmp = out + suffix + ".part"
+        tmp = f"{out}{suffix}.{os.getpid()}.part"   # two windows may index at once
         with open(tmp, "w", encoding="utf-8", errors="surrogateescape") as fh:
             fh.write("\n".join(items))
         os.replace(tmp, out + suffix)

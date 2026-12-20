@@ -4,6 +4,130 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## Unreleased
+### Improved
+- **File chooser for other applications** (Options → Système, off by default): "Open…" and
+  "Save as…" of the applications that ask the desktop portal for a file (GTK and Flatpak
+  applications, Firefox, Chrome…) show Kestrel's folder view, with places, type filters, the
+  application's options (encoding…), new folder and overwrite confirmation. Kestrel becomes
+  the portal's FileChooser backend from the user's own configuration (no root): a
+  `kestrel.portal` file, one line in `~/.config/xdg-desktop-portal/<desktop>-portals.conf`
+  (the previous value kept and restored when the option is turned off) and a D-Bus
+  activation file starting `kestrel --portal` on demand. Since the portal gives no dialog at
+  all when its backend cannot start, the activation checks that Kestrel is still there (an
+  AppImage replaced by a newer one) and otherwise hands the role back to the desktop's file
+  chooser; the next Kestrel takes it again. D-Bus for this goes through jeepney (pure Python,
+  MIT), shipped in `kestrel/vendor`.
+- Locked tabs and each tab's back/forward history are kept across restarts.
+- When the folder shown is deleted or moved away, the tab goes to its nearest parent (it
+  stayed on an empty, dead folder).
+- Copy/Move to the other pane (F7/F8) never acts on a folder the user cannot see: with the
+  split closed, the first press only opens it (showing the destination), the next one copies
+  or moves. When both panes show the same folder, it no longer makes "name (2)" copies but
+  asks for a destination in the other pane.
+- Text previews of Latin-1 / Windows-1252 and UTF-16 files.
+- "Go to" leaves out files deleted since the index was built.
+- "archive.tar.gz" copied next to itself becomes "archive (2).tar.gz", and batch rename keeps
+  ".tar.gz" as the extension. A copy never replaces an existing file, even in a race.
+- Zip extraction no longer restores setuid/setgid bits; 44.1 kHz audio shows as 44.1 kHz.
+- Applications with Terminal=true start through xdg-terminal-exec when present, and with the
+  right argument for gnome-terminal, kitty and foot.
+
+### Fixed — data loss and freezes
+- Ejecting a data partition of an SD card or eMMC disk that also holds the system unmounted
+  /boot (and tried /) before powering the disk off: only that partition is unmounted now.
+- Compressing a folder containing an unreadable subfolder made a zip/tar.gz silently missing
+  its contents: the compression now stops with the error.
+- Compressing search results with the same name from different folders (two README.md) kept
+  only one of them in a zip: names are now relative to their common folder (zip, tar, 7z).
+- 7z: a name with "*" or "?" also archived the files it matched as a wildcard, and links were
+  followed (copying what they point to, or looping on "link → ."): stored as links now.
+- Delete inside the Trash folder trashed the item a second time, losing where it came from: it
+  now offers permanent deletion, which also removes its .trashinfo record.
+- **Moving a folder into a symlink that points to it (or into it) deleted the whole folder.**
+  The "into itself" check did not resolve symlinks; the rename then failed and the fallback
+  copied the folder into itself and deleted the original. The check now resolves links
+  (worker and drops), and a failed rename falls back to copy + delete only across
+  filesystems (EXDEV). Copying into such a link no longer recurses for ever.
+- Choosing a default application could empty ~/.config/mimeapps.list (all associations
+  lost) when the file had a line without "=", a byte order mark or a non-UTF-8 byte; and
+  rewriting it dropped every comment. Only the lines concerned are now changed.
+- Selecting a named pipe with the inspector open, or opening its Properties, froze Kestrel
+  (the preview code opened it). Copying a folder holding a pipe, or zipping it, hung for
+  ever with Cancel ignored: pipes are now recreated, other special files reported.
+- Batch rename: "\0" in regex mode is the whole match (as in sed), names with a NUL or over
+  255 bytes are flagged in the preview, an error rolls every name back (it could leave all
+  files named "*.kestrel-tmp-…"), and names close to 255 bytes can be renamed.
+
+### Fixed
+- Opening a folder from another application (desktop, xdg-open, kestrel FOLDER) replaced the
+  saved tabs with that folder when the window closed: such windows keep the saved session.
+- --uninstall left Kestrel as the default file manager (D-Bus activation file pointing at the
+  removed program, folders associated with a missing menu entry): both are undone first.
+- --install from a source folder wrote a menu entry that could not start (No module named kestrel).
+- file://localhost/… and file:/… arguments were ignored; a file:// address of another machine
+  no longer opens the local path of the same name.
+- Shortcut chips in menus and the palette showed "Del", "Shift" in French: "Suppr", "Maj".
+- Sizes in French used a decimal point ("1.5 Go"): "1,5 Go", as in Properties.
+- "1 o (1 octets)", "1 sur 1 éléments", "1 éléments/s": singular forms.
+- Properties of items from different folders showed the first one's folder, and "0 fichier".
+- A hand-edited geometry or hiddenCols setting could stop Kestrel from starting.
+- The window activation token received from another application was passed on to every
+  application started afterwards.
+- Zip refused files dated before 1980; extracted folders were private (0700).
+- Content search with ripgrep: a binary-file notice showed as a result; very long lines (minified
+  code) showed "[Omitted long matching line]"; an outdated search kept scanning until done.
+- A thumbnail stayed the old image after the file was edited, until F5. A video whose
+  ffmpegthumbnailer timed out got no thumbnail (no ffmpeg fallback) and left a temp file.
+- Mounting a drive whose label ends with "." opened a folder that does not exist.
+- Middle-click on a drive not mounted yet opened a bogus tab instead of mounting it.
+- Unmounting a drive kept a locked tab on it and cleared the wrong folder-size cache.
+- Two windows indexing at once crashed one indexer ("Go to" then slowed the window).
+- "Go to" could not open a folder whose name is not UTF-8.
+- After cancelling a trash operation, the message counted every item as trashed.
+- Tags were offered on symlinks (which cannot hold them); "&" in tag and device names was
+  shown as a keyboard accelerator.
+- "Open with <application>" did nothing since 1.5.25 (see the split below).
+- A tab opened on a folder that is gone or unreadable (Reopen closed tab, a moved tab, a
+  restored session, another application's request) had no folder: New folder and Paste
+  then acted on the process's working directory. It opens the nearest readable parent.
+- Reopen closed tab reopened tabs that had been moved between panes, not the closed one.
+- Session restore picked the wrong current tab when an earlier tab's folder was gone.
+- Moving the right pane's only tab to the left kept it on both sides; a tab dropped from
+  another window onto "split right/bottom" kept the split's placeholder tab.
+- Back/Forward to a deleted folder left the history position wrong; going to the folder
+  already shown added duplicate history entries.
+- The path bar read relative paths against the process's folder, and an empty entry jumped
+  there; they are now relative to the folder shown.
+- F5 kept the selection and the filter; after typing a filter, Enter opens the highlighted
+  file; content search no longer keeps the previous results when the query gets too short.
+- Clearing the sidebar filter restores the sections the user had collapsed.
+- One file named with a superscript or a circled digit (cm2², ①) emptied the folder view.
+  Names now sort with accents and case ignored (École with E, Œuvre with OE).
+- F2 then Enter on a name with a leading or trailing space renamed it.
+- Changing only the case of a name ("Photo.JPG" → "photo.jpg") on a disk that ignores case
+  (exFAT, FAT, NTFS USB drives) was refused as "already exists" (F2, Properties, batch
+  rename); and on exFAT a direct rename silently did nothing. It now goes through a
+  temporary name. Checked on a real exFAT disk.
+- Zip archives failed on a non-UTF-8 file name.
+- Properties of a link: the size, contents and checksums are the target's; the owner is
+  shown, and the note says a link's own permissions cannot change. Recursive permissions
+  that remove the owner's access are applied to the contents first.
+- Applications: Hidden=true entries ("deleted" ones) and entries whose TryExec program is
+  missing are ignored; field codes inside an argument (--file=%f) and the escapes of the
+  Exec key are expanded.
+- A shortcut on the ";" key was lost after a restart: shortcuts are now stored as a JSON list
+  (the older ";"-joined values are still read).
+- Batch rename of a whole folder that was deleted or became unreadable raised an error;
+  FileManager1 properties for missing files too.
+- test_fileops removes its temporary folder in ~/.cache even after an interrupted run.
+
+- Code: "Open with" broke in 1.5.25 because the window's new relaunch method had the same
+  name as the file menu's and replaced it. The two are now named apart, and a test fails if
+  the window and its mixins define a method twice.
+- Code: the window's desktop side (new window, restart, install, default file manager)
+  moved from app.py to desktop.py.
+
 ## 1.5.28 — 2026-12-20
 
 - Default file manager: Dolphin's background helper ("dolphin --daemon", no window) kept the

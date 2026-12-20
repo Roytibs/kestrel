@@ -46,7 +46,10 @@ Options → General.
   the default application per file type.
 - **Tags** stored in the `user.xdg.tags` extended attribute, compatible with KDE.
 - **Freedesktop integration.** Shared thumbnail cache, `mimeapps.list`, trash, and self-install
-  as a desktop application.
+  as a desktop application. Optionally the default file manager (folders, Firefox's "Show in
+  folder") and the **file chooser of other applications**: "Open…" and "Save as…" of the
+  applications that use the desktop portal (GTK and Flatpak applications, Firefox…) then show
+  Kestrel's folder view (Options → Système).
 - Dark and light themes, animated smooth scrolling, optional GPU rendering.
 
 ## Running from source
@@ -125,6 +128,11 @@ src/kestrel/        the application (Python package)
   app.py            main window: actions, panes, settings, session, entry point
   filemenu.py       file context menu and its submenus (mixin of the main window)
   fileactions.py    clipboard, file operations, archives, devices (mixin of the main window)
+  desktop.py        new window, restart, install, default file manager (mixin of the main window)
+  fm1.py            the org.freedesktop.FileManager1 D-Bus service (Firefox's "Show in folder")
+  portal.py         the file chooser portal backend (D-Bus side, portal configuration)
+  chooser.py        the file chooser dialog served to other applications (kestrel --portal)
+  vendor/jeepney/   jeepney 0.9.0, pure-Python D-Bus (MIT), used by portal.py
   folderview.py     one folder tab: toolbar, views, view levels, navigation
   folderproxy.py    filter proxy between the folder model and the views
   views.py          details tree, search result items, view level popup
@@ -168,4 +176,6 @@ docs/               architecture, design decisions, status, build notes
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). `src/kestrel/vendor/jeepney` is [jeepney](https://gitlab.com/takluyver/jeepney)
+0.9.0 by Thomas Kluyver, MIT licence (`src/kestrel/vendor/jeepney/LICENSE`), with only its
+imports made relative.

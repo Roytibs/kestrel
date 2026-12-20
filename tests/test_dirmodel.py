@@ -156,10 +156,10 @@ check(f"pause max de l'interface pendant le chargement : {gap*1000:.0f} ms", gap
 # partir pendant un chargement
 v.navigate(big); QTest.qWait(5); v.navigate(A); QTest.qWait(1500)
 check("navigation pendant un chargement : pas de mélange", names() == ["deux.txt", "sous-dossier"], names()[:5])
-# dossier courant supprimé
+# dossier courant supprimé : l'onglet remonte au dossier parent, qui existe
 import shutil
 os.makedirs(os.path.join(tmp, "éphémère", "x")); v.navigate(os.path.join(tmp, "éphémère")); QTest.qWait(500)
 shutil.rmtree(os.path.join(tmp, "éphémère")); QTest.qWait(1500)
-check("dossier courant supprimé → vue vidée", m.rowCount() == 0, m.rowCount())
+check(f"dossier courant supprimé → dossier parent ({v.current})", v.current == tmp and "éphémère" not in names())
 print("TOUS LES TESTS OK" if ok else "ÉCHEC")
 sys.exit(0 if ok else 1)

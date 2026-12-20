@@ -5,21 +5,19 @@ instant "Go to", command palette, batch rename, preview), but written
 from scratch in Python + Qt."""
 from __future__ import annotations
 
+import json
 import os
-import subprocess
 import sys
-import time
 
 from PySide6.QtCore import (QEvent, QLibraryInfo, QLocale, QPoint, QSettings, QStandardPaths, Qt,
-                            QTimer, QTranslator, QUrl)
-from PySide6.QtCore import QRect
+                            QTimer, QTranslator)
+from PySide6.QtCore import QByteArray, QRect
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QIcon, QKeySequence, QPalette
-from PySide6.QtDBus import QDBusConnection
-from PySide6.QtWidgets import (QApplication, QDialog, QMainWindow, QMessageBox, QScrollBar,
+from PySide6.QtWidgets import (QApplication, QMainWindow, QMessageBox, QScrollBar,
                                QSplitter, QVBoxLayout, QWidget)
 
-from . import fm1
-from .core import (APP_NAME, APP_VERSION, HOME, FileIndex, InstallDialog, install, is_installed,
+from . import fm1, portal
+from .core import (APP_NAME, APP_VERSION, HOME, FileIndex, install, is_installed,
                    pretty_path, uninstall)
 from . import i18n, look
 from .i18n import tr
@@ -27,6 +25,7 @@ from . import shortcuts
 from .inspector import Inspector
 from .filemenu import FileMenuMixin
 from .fileactions import FileActionsMixin
+from .desktop import DesktopMixin
 from .look import T, ActionDelegate, SidebarDelegate, services, ui_icon  # noqa: F401  (delegates: tests)
 from .folderview import FolderView
 from .pickers import ActionPopup, CommandPalette, GoToPicker
@@ -39,7 +38,7 @@ from .folderproxy import FolderProxy  # noqa: F401  (reached through kestrel.app
 # --------------------------------------------------------------------------
 # Fenêtre principale
 # --------------------------------------------------------------------------
-class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
+class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
     """Main window: frameless by default, with the sidebar, two tab panes (split view),
     the inspector (preview), the "Go to" picker, the command palette, all actions and file operations."""
     EDGE = 6
@@ -49,6 +48,9 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         super().__init__()
         self.settings = QSettings(APP_NAME, APP_NAME)
         self.no_session = no_session
+        # opened on given folders (double-click on the desktop, xdg-open…): the user's saved tabs
+        # are not replaced by these when the window closes
+        self.keep_saved_tabs = bool(start_paths)
         self.native_frame = self.settings.value("nativeFrame", False, bool)
         if not self.native_frame:
             self.setWindowFlag(Qt.FramelessWindowHint, True)
@@ -136,17 +138,41 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         self.palette_ = CommandPalette(self)
         self._build_actions()
 
-        tabs0 = [t for t in (start_paths or self.settings.value("tabs0", [], list) or []) if os.path.isdir(t)] or [HOME]
-        tabs1 = [t for t in (self.settings.value("tabs1", [], list) or []) if os.path.isdir(t)] or [tabs0[0]]
+        saved0 = start_paths or self.settings.value("tabs0", [], list) or []
+        saved1 = self.settings.value("tabs1", [], list) or []
+        # each tab's lock and back/forward history, saved in the same order ("tabState0/1")
+        states = {}
+        for key, saved in (("tabState0", saved0), ("tabState1", saved1)):
+            st = []
+            if not start_paths and not no_session:
+                try:
+                    st = json.loads(self.settings.value(key, "[]", str) or "[]")
+                except ValueError:
+                    st = []
+            if not (isinstance(st, list) and len(st) == len(saved)):
+                st = [{}] * len(saved)
+            states[key] = [(t, s if isinstance(s, dict) else {}) for t, s in zip(saved, st) if os.path.isdir(t)]
+        tabs0 = [t for t, _ in states["tabState0"]] or [HOME]
+        tabs1 = [t for t, _ in states["tabState1"]] or [tabs0[0]]
+
+        def kept_index(saved, key):
+            """The saved current tab's index among the tabs whose folder still exists."""
+            cur = self.settings.value(key, 0, int)
+            return sum(1 for t in saved[:cur] if os.path.isdir(t))
         if no_session:
             tabs1 = tabs0[:1]
-        for t in tabs0:
-            self.panes[0].new_tab(t, focus=False)
-        for t in tabs1:
-            self.panes[1].new_tab(t, focus=False)
+        for pane, tabs, key in ((self.panes[0], tabs0, "tabState0"), (self.panes[1], tabs1, "tabState1")):
+            kept = states[key] if [t for t, _ in states[key]] == tabs else [(t, {}) for t in tabs]
+            for t, st in kept:
+                hist = [h for h in st.get("history", []) if isinstance(h, str)]
+                hpos = st.get("hpos", -1)
+                ok = hist and isinstance(hpos, int) and 0 <= hpos < len(hist) and hist[hpos] == t
+                v = pane.new_tab(t, focus=False, history=(hist, hpos) if ok else None)
+                if st.get("locked") is True:
+                    v.set_locked(True)
         self.panes[0].setCurrentIndex(len(tabs0) - 1 if start_paths else
-                                      min(self.settings.value("cur0", 0, int), len(tabs0) - 1))
-        self.panes[1].setCurrentIndex(min(self.settings.value("cur1", 0, int), len(tabs1) - 1))
+                                      min(kept_index(saved0, "cur0"), len(tabs0) - 1))
+        self.panes[1].setCurrentIndex(min(kept_index(saved1, "cur1"), len(tabs1) - 1))
         self.panes[1].setVisible(self.settings.value("split", False, bool) and not no_session)
         self.acts["split"].setChecked(self.panes[1].isVisible())
         self.preview.setVisible(self.settings.value("preview", False, bool))
@@ -155,7 +181,7 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         self.sidebar.setVisible(side)
         self.b_expand.setVisible(not side)
         geo = self.settings.value("geometry")
-        if geo is not None:
+        if isinstance(geo, (QByteArray, bytes)):   # anything else: a hand-edited value
             self.restoreGeometry(geo)
         self.set_active_pane(self.panes[0])
         self.panes[0].current_view().view().setFocus()
@@ -311,12 +337,19 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         path = info.get("path") or ""
         if not os.path.isdir(path):
             return
+        placeholder = []
         if zone in ("right", "bottom"):
+            newly = not self.panes[1].isVisible()
+            old = self.panes[1].views()
             self.split_to(Qt.Horizontal if zone == "right" else Qt.Vertical)
             dst = self.panes[1]
+            # as for a local drop: the split's default tab gives way to the dropped one
+            placeholder = self.panes[1].views() if newly and not old else (old if newly else [])
         else:
             dst = zone[1] if isinstance(zone, tuple) else self.active_pane
         dst.new_tab(path, focus=True)
+        for ov in placeholder:
+            dst.close_tab(dst.indexOf(ov), force=True)
         self.set_active_pane(dst)
         if src_win is not None:   # same process, other window
             TAB_DROP["local"] = True
@@ -340,6 +373,10 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
             nv.set_locked(True)
         if src.count() > 1:
             src.close_tab(i, force=True)
+        elif src is self.panes[1] and src.isVisible():
+            # its only tab left: the split closes, as when that tab is closed
+            self.acts["split"].setChecked(False)
+            self.toggle_split(False)
         self.set_active_pane(dst)
 
     def split_to(self, orient, move_from=None):
@@ -372,95 +409,6 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
             self.panes[1].new_tab(self.view().current)
         self.set_active_pane(self.active_pane)
         self.place_controls()
-
-    @staticmethod
-    def launch_command() -> tuple[list[str], dict]:
-        """Command and environment that start this same Kestrel: the AppImage file when running
-        from one, else this Python with this package first on its path (a dev checkout run
-        through PYTHONPATH, or an installed copy), without the current folder on sys.path."""
-        env = dict(os.environ)
-        appimage = env.get("APPIMAGE")
-        if appimage and os.path.isfile(appimage):
-            return [appimage], env
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        env["PYTHONPATH"] = os.pathsep.join([root] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p])
-        env.pop("PYTHONHOME", None)
-        flags = ["-P"] if sys.version_info >= (3, 11) else []
-        return [sys.executable, *flags, "-m", "kestrel"], env
-
-    def _launch(self, args: list[str], keep_language: bool = True) -> bool:
-        """Start another Kestrel process with args; False (and a message) if it cannot start.
-        Without keep_language, a language forced through KESTREL_LANG gives way to the setting."""
-        cmd, env = self.launch_command()
-        if not keep_language:
-            env.pop("KESTREL_LANG", None)
-        try:
-            subprocess.Popen(cmd + args, env=env, start_new_session=True, cwd=HOME)
-            return True
-        except OSError as e:
-            QMessageBox.warning(self, APP_NAME, str(e))
-            return False
-
-    # ----- ouvert par les autres applications (org.freedesktop.FileManager1, ligne de commande)
-    _fresh_tab = False   # started by D-Bus: the first tab waits for the first request
-
-    def handle_fm1(self, kind: str, paths: list[str], startup_id: str = ""):
-        """A FileManager1 request: show folders, reveal items, or their properties."""
-        if kind == "properties":
-            self.bring_to_front(startup_id)
-            from .properties import PropertiesDialog
-            PropertiesDialog(self, [p for p in paths if os.path.lexists(p)]).show()
-            return
-        self.show_paths(paths, reveal=(kind == "items"), startup_id=startup_id)
-
-    def show_paths(self, paths: list[str], reveal: bool = True, startup_id: str = ""):
-        """Open each folder, or with reveal each item's folder with the item selected, in new
-        tabs of the active pane, then bring the window to the front."""
-        groups: dict[str, list[str]] = {}
-        for p in paths:
-            p = os.path.abspath(p).rstrip("/") or "/"
-            if not os.path.lexists(p):
-                continue
-            if reveal and p != "/":
-                groups.setdefault(os.path.dirname(p), []).append(os.path.basename(p))
-            elif os.path.isdir(p):
-                groups.setdefault(p, [])
-        for folder, names in groups.items():
-            if self._fresh_tab:
-                self._fresh_tab = False
-                v = self.view()
-                v.navigate(folder)
-            else:
-                v = self.active_pane.new_tab(folder)
-            if names:
-                v._pending_select = names   # selected once the folder is listed
-        if groups:
-            self.bring_to_front(startup_id)
-
-    def bring_to_front(self, startup_id: str = ""):
-        """Show and activate the window; startup_id is the requesting application's activation
-        token (Wayland's xdg-activation reads it from XDG_ACTIVATION_TOKEN)."""
-        if startup_id:
-            os.environ["XDG_ACTIVATION_TOKEN"] = startup_id
-            os.environ["DESKTOP_STARTUP_ID"] = startup_id
-        if self.isMinimized():
-            self.showNormal()
-        self.show()
-        self.raise_()
-        self.activateWindow()
-
-    def open_in_window(self, path: str):
-        """Open path in a new Kestrel process without session restore."""
-        self._launch(["--no-session", path])
-
-    def restart(self):
-        """Close this window (saving its session) and start Kestrel again: used to apply the
-        language. A window opened without session restore reopens its folders."""
-        args = []
-        if self.no_session:
-            args = ["--no-session"] + [v.current for v in self.panes[0].views()]
-        if self.close():
-            self._launch(args, keep_language=False)
 
     # ----- inspecteur
     def _place_inspector(self):
@@ -922,86 +870,6 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         self.settings.setValue("nativeFrame", on)
         QMessageBox.information(self, APP_NAME, tr("Le changement sera appliqué au prochain démarrage de Kestrel."))
 
-    def offer_install(self, force: bool = False):
-        """Offer to install Kestrel into the system (AppImage)."""
-        dlg = InstallDialog(self)
-        ok = dlg.exec() == QDialog.Accepted
-        if dlg.ask.isChecked():
-            self.settings.setValue("noInstallPrompt", True)
-        if not ok:
-            return
-        try:
-            where = install(dlg.default.isChecked())
-        except OSError as e:
-            QMessageBox.critical(self, APP_NAME, tr("Installation impossible :\n{error}", error=e))
-            return
-        self.settings.setValue("noInstallPrompt", True)
-        if dlg.default.isChecked():
-            self.set_default_file_manager(True, quiet=True)
-        QMessageBox.information(self, APP_NAME, tr("Kestrel est installé.\n\n{path}\n\n"
-                                   "Vous le trouverez dans le menu des applications.", path=pretty_path(where)))
-
-    def do_uninstall(self):
-        """Uninstall Kestrel after confirmation (settings are kept)."""
-        if QMessageBox.question(self, APP_NAME, tr("Retirer Kestrel du menu des applications et supprimer la copie "
-                                "installée ?\n(Vos réglages sont conservés.)")) == QMessageBox.Yes:
-            if self.settings.value(fm1.SETTING, False, bool):
-                self.set_default_file_manager(False, quiet=True)
-            uninstall()
-            QMessageBox.information(self, APP_NAME, tr("Kestrel a été désinstallé."))
-
-    def take_over_fm1(self) -> bool:
-        """If the file manager service is held by another file manager's background helper
-        (no window: "close it" cannot work), offer to stop it so that Kestrel gets the name.
-        True if it was stopped and Kestrel now holds the service."""
-        pid = fm1.background_owner()
-        if not pid:
-            return False
-        name = fm1.owner_name() or tr("une autre application")
-        if QMessageBox.question(self, APP_NAME, tr(
-                "{name} tourne en arrière-plan, sans fenêtre, et répond encore aux autres applications "
-                "à la place de Kestrel (par exemple « Afficher dans le dossier » de Firefox).\n\n"
-                "L'arrêter pour que Kestrel prenne le relais ? Il ne sera plus relancé pour ce rôle.",
-                name=name)) != QMessageBox.Yes:
-            return False
-        import signal
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except OSError:
-            return False
-        for _ in range(30):   # the queued request gets the name when the helper quits
-            QApplication.processEvents()
-            time.sleep(0.1)
-            if fm1.owner() == QDBusConnection.sessionBus().baseService():
-                self.toast(tr("Kestrel est l'explorateur de fichiers par défaut"))
-                return True
-        return False
-
-    def set_default_file_manager(self, on: bool, quiet: bool = False):
-        """Make Kestrel the desktop's file manager (folders, FileManager1 requests such as
-        Firefox's "Show in folder"), or give the role back to the system's."""
-        cmd, env = self.launch_command()
-        problem = fm1.set_default(on, cmd, env)
-        self.settings.setValue(fm1.SETTING, on)
-        if not on:
-            fm1.unregister()
-            if not quiet:
-                self.toast(tr("Kestrel n'est plus l'explorateur de fichiers par défaut"))
-            return
-        owns = fm1.register(self.handle_fm1)
-        if quiet:
-            return
-        if problem == "no-desktop-entry":
-            self.toast(tr("Aucune entrée de menu Kestrel : les dossiers restent associés à l'explorateur actuel"))
-        elif not owns and self.take_over_fm1():
-            return
-        elif not owns:
-            name = fm1.owner_name() or tr("une autre application")
-            self.toast(tr("{name} tient encore ce rôle : fermez-le une fois pour que Kestrel prenne le relais",
-                          name=name))
-        else:
-            self.toast(tr("Kestrel est l'explorateur de fichiers par défaut"))
-
     def about(self):
         """Show the About box with display and rendering information."""
         h = self.windowHandle()
@@ -1036,11 +904,8 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         if self.no_session:
             super().closeEvent(ev)
             return
-        s.setValue("tabs0", [v.current for v in self.panes[0].views()])
-        s.setValue("tabs1", [v.current for v in self.panes[1].views()])
-        s.setValue("cur0", self.panes[0].currentIndex())
-        s.setValue("cur1", self.panes[1].currentIndex())
-        s.setValue("split", self.panes[1].isVisible())
+        if not self.keep_saved_tabs:
+            self._save_tabs(s)
         s.setValue("preview", self.preview.isVisible())
         s.setValue("sidebar", self.sidebar.isVisible())
         s.setValue("sideExpanded", self.sidebar.expanded_keys())
@@ -1048,6 +913,18 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         s.setValue("recent", self.recent_dirs)
         s.setValue("geometry", self.saveGeometry())
         super().closeEvent(ev)
+
+    def _save_tabs(self, s):
+        """Save the tabs of both panes, with each one's lock and history, for the next start."""
+        s.setValue("tabs0", [v.current for v in self.panes[0].views()])
+        for i in (0, 1):
+            s.setValue(f"tabState{i}", json.dumps([
+                {"locked": v.locked, "history": v.history[-50:],
+                 "hpos": v.hpos - max(0, len(v.history) - 50)} for v in self.panes[i].views()]))
+        s.setValue("tabs1", [v.current for v in self.panes[1].views()])
+        s.setValue("cur0", self.panes[0].currentIndex())
+        s.setValue("cur1", self.panes[1].currentIndex())
+        s.setValue("split", self.panes[1].isVisible())
 
 
 # --------------------------------------------------------------------------
@@ -1079,6 +956,18 @@ def main():
             QSettings(APP_NAME, APP_NAME).setValue(fm1.SETTING, True)
         return
     if "--uninstall" in sys.argv:
+        settings = QSettings(APP_NAME, APP_NAME)
+        if settings.value(fm1.SETTING, False, bool):
+            # before the menu entry goes: Firefox's "Show in folder" and folders go back to the
+            # previous file manager, not to a Kestrel that no longer exists
+            fm1.set_default(False, *MainWindow.launch_command())
+            settings.setValue(fm1.SETTING, False)
+        if settings.value(portal.SETTING, False, bool) or portal.enabled():
+            # the other applications' file dialogs go back to the desktop's
+            if portal.set_enabled(False, *MainWindow.launch_command()):
+                portal.restart_portal()
+            settings.setValue(portal.SETTING, False)
+        settings.sync()
         uninstall()
         print(tr("Kestrel désinstallé."))
         return
@@ -1117,10 +1006,21 @@ def main():
     apply_theme(app, settings.value("dark", True, bool))
     look.init_special_dirs()
     services()
+    if "--portal" in sys.argv:
+        # started by the session bus: the file chooser for other applications (portal.py)
+        try:
+            from .chooser import run_portal
+            code = run_portal(app)
+        except Exception:
+            # without its backend the portal gives no file dialog at all: hand the role back
+            # to the desktop rather than leave every application without one
+            portal.heal()
+            raise
+        sys.exit(code)
     paths, files = [], []   # folders to open; files, shown selected in their folder
     for a in [a for a in sys.argv[1:] if not a.startswith("-")]:
-        if a.startswith("file://"):
-            a = QUrl(a).toLocalFile()
+        if a.startswith("file:"):   # file:///…, file://localhost/…, file:/…
+            a = fm1.to_path(a) or a
         a = os.path.abspath(os.path.expanduser(a))
         if os.path.isdir(a):
             paths.append(a)
@@ -1140,6 +1040,8 @@ def main():
         if settings.value(fm1.SETTING, False, bool):
             cmd, env = MainWindow.launch_command()
             fm1.write_service_file(cmd, env)   # an updated AppImage has another file name
+    if settings.value(portal.SETTING, False, bool) and portal.resume(*MainWindow.launch_command()):
+        portal.restart_portal()
         owns = fm1.register(w.handle_fm1)
         if not owns and not dbus_started and fm1.background_owner():
             QTimer.singleShot(800, w.take_over_fm1)

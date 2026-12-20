@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as _dt
+import errno
 import functools
 import os
 import re
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 
 from PySide6.QtCore import QObject, Signal, Slot
 from PySide6.QtGui import QColor
@@ -20,6 +22,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QSpinBox, QTableWidget, QTableWidgetItem,
                                QVBoxLayout)
 
+from . import i18n
 from .i18n import tr, tr_n
 
 APP_NAME = "Kestrel"
@@ -33,7 +36,9 @@ def clean_env() -> dict:
     """Return an environment for launching an external application, without AppImage-specific variables."""
     env = dict(os.environ)
     for k in ("APPDIR", "APPIMAGE", "ARGV0", "OWD", "PYTHONHOME", "PYTHONPATH", "QT_PLUGIN_PATH",
-              "QML2_IMPORT_PATH", "LD_PRELOAD"):
+              "QML2_IMPORT_PATH", "LD_PRELOAD",
+              # a window activation token is for one window only (the one that received it)
+              "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"):
         env.pop(k, None)
     if "APPDIR" in os.environ and "LD_LIBRARY_PATH" in env:
         env.pop("LD_LIBRARY_PATH", None)
@@ -48,7 +53,10 @@ def human_size(n: int) -> str:
     last = len(_SIZE_UNITS) - 1
     for i, unit in enumerate(_SIZE_UNITS):
         if n < 1024 or i == last:
-            return f"{n:.0f} {unit}" if i == 0 else f"{n:.1f} {unit}"
+            if i == 0:
+                return f"{n:.0f} {unit}"
+            v = f"{n:.1f}"
+            return f"{v.replace('.', ',') if i18n.LANG == 'fr' else v} {unit}"
         n /= 1024
     return str(n)
 
@@ -58,14 +66,26 @@ def pretty_path(p: str) -> str:
     return "~" + p[len(HOME):] if p == HOME or p.startswith(HOME + os.sep) else p
 
 
+_COMPOUND_EXTS = (".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz", ".tar.lzma", ".tar.z")
+
+
+def split_ext(name: str) -> tuple[str, str]:
+    """(stem, extension) of a file name, "x.tar.gz" giving ("x", ".tar.gz"); a dot file
+    such as ".bashrc" has no extension."""
+    low = name.lower()
+    for ext in _COMPOUND_EXTS:
+        if low.endswith(ext) and len(name) > len(ext):
+            return name[:-len(ext)], name[-len(ext):]
+    stem, ext = os.path.splitext(name)
+    return (name, "") if name.startswith(".") and stem == name else (stem, ext)
+
+
 def unique_dest(dst_dir: str, name: str) -> str:
-    """Return a free path in dst_dir ("name (2).ext", …)."""
+    """Return a free path in dst_dir ("name (2).ext", "archive (2).tar.gz"…)."""
     target = os.path.join(dst_dir, name)
     if not os.path.lexists(target):
         return target
-    stem, ext = os.path.splitext(name)
-    if name.startswith(".") and stem == name:
-        ext = ""
+    stem, ext = split_ext(name)
     i = 2
     while True:
         target = os.path.join(dst_dir, f"{stem} ({i}){ext}")
@@ -77,10 +97,81 @@ def unique_dest(dst_dir: str, name: str) -> str:
 _NUM = re.compile(r"(\d+)")
 
 
+def readable_folder(path: str) -> str:
+    """path if it is a folder Kestrel can list, else its nearest such parent (else HOME)."""
+    p = os.path.abspath(os.path.expanduser(path or HOME))
+    while True:
+        if os.path.isdir(p) and os.access(p, os.R_OK | os.X_OK):
+            return p
+        parent = os.path.dirname(p)
+        if parent == p:
+            return HOME
+        p = parent
+
+
+def name_taken(src: str, dst: str) -> bool:
+    """True if renaming src to dst would meet another file. On a disk that ignores case
+    (FAT, exFAT, NTFS on a USB stick), "Photo.JPG" → "photo.jpg" finds src itself under the new
+    name: that is the same file, not a conflict."""
+    if not os.path.lexists(dst):
+        return False
+    if os.path.basename(dst).casefold() != os.path.basename(src).casefold() or dst == src:
+        return True
+    try:
+        return not os.path.samefile(src, dst)
+    except OSError:
+        return True
+
+
+def trash_info(path: str) -> str:
+    """The .trashinfo file of an item directly inside a trash's files/ folder, else ""."""
+    d, name = os.path.split(os.path.normpath(path))
+    if os.path.basename(d) != "files":
+        return ""
+    info = os.path.join(os.path.dirname(d), "info", name + ".trashinfo")
+    return info if os.path.isfile(info) else ""
+
+
+def rename_path(src: str, dst: str):
+    """os.rename, and a case-only change also on disks that ignore case: there renaming
+    "Photo.JPG" to "photo.jpg" directly does nothing (exFAT), so it goes through a temporary name."""
+    if src != dst and os.path.basename(src).casefold() == os.path.basename(dst).casefold() \
+            and os.path.lexists(dst) and os.path.samefile(src, dst):
+        tmp = os.path.join(os.path.dirname(src), f".kestrel-case-{os.getpid()}")
+        os.rename(src, tmp)
+        try:
+            os.rename(tmp, dst)
+        except OSError:
+            os.rename(tmp, src)
+            raise
+        return
+    os.rename(src, dst)
+
+
+def into_itself(src: str, dst_dir: str) -> bool:
+    """True if dst_dir is the folder src or lies inside it, symlinks resolved (a link to the
+    folder, or into it, is the folder itself)."""
+    if not os.path.isdir(src) or os.path.islink(src):
+        return False
+    s = os.path.realpath(src)
+    d = os.path.realpath(dst_dir)
+    return d == s or d.startswith(s.rstrip(os.sep) + os.sep)
+
+
+def _sort_text(t: str) -> str:
+    """Text part of a sort key: case and accents ignored ("École" with "ecole", before "f"),
+    the exact text breaking ties so that the order stays stable."""
+    if t.isascii():   # most names: nothing to strip (and the folder listing stays fast)
+        return t.casefold()
+    base = "".join(c for c in unicodedata.normalize("NFKD", t.casefold()) if not unicodedata.combining(c))
+    base = base.replace("œ", "oe").replace("æ", "ae").replace("ø", "o")   # letters NFKD keeps whole
+    return base + "\0" + t.casefold()
+
+
 @functools.lru_cache(maxsize=200_000)
 def natural_key(name: str):
     """Natural sort key: "photo2" before "photo10", case-insensitive."""
-    return tuple((0, int(t), t) if t.isdigit() else (1, 0, t.casefold())
+    return tuple((0, int(t), t) if t.isdecimal() else (1, 0, _sort_text(t))
                  for t in _NUM.split(name) if t)
 
 
@@ -202,7 +293,7 @@ def content_search(token, root: str, query: str, show_hidden: bool, stale, emit)
     if rg:
         cmd = [rg, "--fixed-strings", "--smart-case", "--max-count", str(CONTENT_MAX_PER_FILE),
                "--line-number", "--null", "--no-heading", "--color", "never", "--no-messages",
-               "--no-ignore", "--max-filesize", str(CONTENT_MAX_SIZE), "--max-columns", "2000"]
+               "--no-ignore", "--max-filesize", str(CONTENT_MAX_SIZE)]   # long lines: _snippet trims them
         if show_hidden:
             cmd.append("--hidden")
         cmd += ["--glob", "!{.git,node_modules,__pycache__,.cache,.Trash-*}", "--", query, root]
@@ -212,13 +303,27 @@ def content_search(token, root: str, query: str, show_hidden: bool, stale, emit)
             proc = None
         if proc is not None:
             cur, hits = None, []
+
+            def watch():
+                # a search made outdated by typing stops now, not at rg's next output line
+                # (a tree with no match gives none: each query left a full scan running)
+                while proc.poll() is None:
+                    if stale():
+                        proc.kill()
+                        return
+                    time.sleep(0.05)
+            threading.Thread(target=watch, daemon=True).start()
             try:
                 # ripgrep prints the lines of one file together (it buffers each file's output)
                 for raw in proc.stdout:
                     if stale():
                         break
-                    path, _, rest = raw.partition(b"\0")
+                    path, sep, rest = raw.partition(b"\0")
+                    if not sep:   # a notice of rg ("WARNING: stopped searching binary file…")
+                        continue
                     num, _, text = rest.partition(b":")
+                    if not num.isdigit():
+                        continue
                     if path != cur:
                         if cur is not None:
                             add(os.fsdecode(cur), hits)
@@ -490,6 +595,7 @@ class FileOpWorker(QObject):
         self._files_done = 0
         self._stats_at = 0.0
         self.failed: list[str] = []
+        self.trashed = 0
         self._total = 0
         self._done_bytes = 0
         self._last = -1
@@ -551,8 +657,16 @@ class FileOpWorker(QObject):
             return dst
         if os.path.isdir(dst):
             dst = os.path.join(dst, os.path.basename(src))
+        mode = os.stat(src).st_mode
+        if stat.S_ISFIFO(mode):   # opening a pipe for reading waits for a writer, for ever
+            os.mkfifo(dst, stat.S_IMODE(mode))
+            self._files_done += 1
+            return dst
+        if not stat.S_ISREG(mode):
+            raise OSError(errno.EINVAL, tr("fichier spécial non copié"), src)
+        fo = open(dst, "xb")   # FileExistsError rather than replacing anything
         try:
-            with open(src, "rb") as fi, open(dst, "wb") as fo:
+            with open(src, "rb") as fi, fo:
                 while True:
                     self._wait_if_paused()
                     if self.cancelled:
@@ -577,7 +691,7 @@ class FileOpWorker(QObject):
         """Copy or move one source into dst_dir."""
         if self.op != "copy" and os.path.dirname(src_n) == os.path.normpath(self.dst_dir):
             return  # déplacer au même endroit : rien à faire
-        if os.path.isdir(src_n) and (os.path.normpath(self.dst_dir) + os.sep).startswith(src_n + os.sep):
+        if into_itself(src_n, self.dst_dir):
             raise OSError(tr("impossible de copier un dossier dans lui-même"))
         dst = unique_dest(self.dst_dir, os.path.basename(src_n))
         if self.op == "copy":
@@ -597,8 +711,12 @@ class FileOpWorker(QObject):
                 self._files_done += self._files_of.get(src_n, 1)
                 self._bytes(self._size_of.get(src_n, 0))
                 return
-            except OSError:
-                pass
+            except OSError as e:
+                # copy + delete only where a rename cannot work: another filesystem, or one
+                # that does not rename (some FUSE mounts: MTP, rclone…). Any other refusal
+                # stands (copying then deleting after EINVAL destroyed folders).
+                if e.errno not in (errno.EXDEV, errno.EPERM, errno.ENOSYS, errno.EOPNOTSUPP, errno.ENOTSUP):
+                    raise
             if os.path.isdir(src_n) and not os.path.islink(src_n):
                 try:
                     shutil.copytree(src_n, dst, symlinks=True, copy_function=self._copy_file)
@@ -646,11 +764,16 @@ class FileOpWorker(QObject):
                     from PySide6.QtCore import QFile
                     if not QFile.moveToTrash(src_n):
                         self.failed.append(src_n)
+                    else:
+                        self.trashed += 1
                 elif self.op == "delete":
+                    info = trash_info(src_n)   # emptying from the trash: its record goes too
                     if os.path.isdir(src_n) and not os.path.islink(src_n):
                         shutil.rmtree(src_n)
                     else:
                         os.remove(src_n)
+                    if info:
+                        os.remove(info)
                 else:
                     self._copy_or_move(src_n)
             except OpCancelled:
@@ -745,14 +868,18 @@ class BatchRenameDialog(QDialog):
         for i, p in enumerate(self.paths):
             name = os.path.basename(p)
             is_dir = os.path.isdir(p)
-            stem, ext = (name, "") if (is_dir or self.with_ext.isChecked()) else os.path.splitext(name)
+            stem, ext = (name, "") if (is_dir or self.with_ext.isChecked()) else split_ext(name)
             if name.startswith(".") and stem == "":
                 stem, ext = name, ""
             f = self.find.text()
             if f:
                 flags = 0 if self.case.isChecked() else re.IGNORECASE
                 pat = f if self.regex.isChecked() else re.escape(f)
-                repl = self.replace.text() if self.regex.isChecked() else self.replace.text().replace("\\", "\\\\")
+                if self.regex.isChecked():
+                    # \0 is the whole match, as in sed and most editors (Python reads it as a NUL)
+                    repl = re.sub(r"(?<!\\)\\0(?![0-9])", r"\\g<0>", self.replace.text())
+                else:
+                    repl = self.replace.text().replace("\\", "\\\\")
                 try:
                     stem = re.sub(pat, repl, stem, flags=flags)
                 except re.error:
@@ -798,8 +925,9 @@ class BatchRenameDialog(QDialog):
             a = QTableWidgetItem(old)
             b = QTableWidgetItem(n)
             tgt = os.path.join(os.path.dirname(p), n)
-            bad = (not n or "/" in n or n in (".", "..") or len(targets[tgt]) > 1
-                   or (tgt != p and os.path.lexists(tgt) and tgt not in src_set))
+            bad = (not n or "/" in n or "\0" in n or n in (".", "..") or len(targets[tgt]) > 1
+                   or len(os.fsencode(n)) > 255
+                   or (tgt != p and tgt not in src_set and name_taken(p, tgt)))
             if bad:
                 problems += 1
                 b.setForeground(QColor("#ff6b6b"))
@@ -817,17 +945,24 @@ class BatchRenameDialog(QDialog):
         """Rename in two passes through temporary names (handles swaps); roll back on error."""
         pairs = [(p, os.path.join(os.path.dirname(p), n)) for p, n in zip(self.paths, self._new)
                  if os.path.basename(p) != n]
-        temps = []
+        temps, done = [], []   # (tmp, dst, src); (dst, tmp)
         try:
-            for src, dst in pairs:  # passe 1 : noms temporaires (gère les permutations)
-                tmp = src + f".kestrel-tmp-{os.getpid()}"
+            for i, (src, dst) in enumerate(pairs):  # passe 1 : noms temporaires (gère les permutations)
+                # short, so that even a 255-byte name can go through it
+                tmp = os.path.join(os.path.dirname(src), f".kestrel-tmp-{os.getpid()}-{i}")
                 os.rename(src, tmp)
                 temps.append((tmp, dst, src))
-            for tmp, dst, _ in temps:
+            for tmp, dst, src in temps:
                 os.rename(tmp, dst)
-        except OSError as e:
+                done.append((dst, tmp))
+        except (OSError, ValueError) as e:
+            # every name back as it was, through the temporary names (renaming a final name
+            # straight back to a source could land on a file of the same rotation)
+            for dst, tmp in reversed(done):
+                try: os.rename(dst, tmp)
+                except OSError: pass
             for tmp, _, src in temps:
-                if os.path.exists(tmp):
+                if os.path.lexists(tmp):
                     try: os.rename(tmp, src)
                     except OSError: pass
             QMessageBox.critical(self, APP_NAME, tr("Renommage interrompu :\n{error}", error=e))
@@ -870,6 +1005,10 @@ def install(set_default: bool = False) -> str:
             os.symlink(INSTALLED_BIN, LINK_BIN)
     else:
         exec_cmd = f'"{sys.executable}" -m kestrel'
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        if os.path.basename(root) not in ("site-packages", "dist-packages"):
+            # run from a source folder: the menu entry must find the package there
+            exec_cmd = f'env "PYTHONPATH={root}" "{sys.executable}" -P -m kestrel'
     os.makedirs(os.path.dirname(ICON_FILE), exist_ok=True)
     src_icon = os.path.join(os.path.dirname(__file__), "kestrel.png")
     if os.path.exists(src_icon):

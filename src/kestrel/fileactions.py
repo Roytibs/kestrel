@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBo
                                QMessageBox, QProgressDialog)
 
 from .core import (APP_NAME, HOME, BatchRenameDialog, clean_env, FileOpWorker, OpBridge,
-                   open_terminal, unique_dest)
+                   open_terminal, trash_info, unique_dest)
 from .i18n import tr, tr_n
 from .opdialog import FileOpDialog
 from .properties import AppChooser, PropertiesDialog, set_default_app
@@ -45,8 +45,9 @@ class FileActionsMixin:
         for pane in self.panes:
             for v in pane.views():
                 if any((v.current.rstrip("/") + "/").startswith(m) for m in mounts):
-                    v.navigate(HOME)
-                    services()["stats"].forget_under(v.current)
+                    v.navigate(HOME, force=True)   # a locked tab too: its folder is going away
+        for m in mounts:
+            services()["stats"].forget_under(m.rstrip("/") or "/")
 
     def mount_device(self, dev, then=None):
         """Mount a device, then call then(mountpoint) on success."""
@@ -55,7 +56,9 @@ class FileActionsMixin:
                 QMessageBox.warning(self, APP_NAME, tr("Impossible de monter « {name} » :\n{error}", name=dev.display_name(), error=err))
                 return
             mp = devices.parse_mounted_path(out)
-            if not mp:
+            if mp and not os.path.isdir(mp) and os.path.isdir(mp + "."):
+                mp += "."   # a label ending with "." (the parser drops a final period)
+            if not mp or not os.path.isdir(mp):
                 d2 = next((d for d in devices.list_devices() if d.path == dev.path), None)
                 mp = d2.mountpoint if d2 else ""
             self.sidebar.refresh()
@@ -295,12 +298,28 @@ class FileActionsMixin:
 
     def to_other(self, move: bool):
         """Copy or move the selection to the other pane's folder."""
+        paths = self.view().selected_paths()
         if not self.panes[1].isVisible():
+            # the split was closed: show it, and the destination, first; nothing is copied or
+            # moved to a folder the user cannot see (the next F7/F8 does it)
+            src = self.view()
             self.acts["split"].setChecked(True)
             self.toggle_split(True)
-        paths = self.view().selected_paths()
-        if paths:
-            self.run_op("move" if move else "copy", paths, self.other_pane().current_view().current)
+            self.set_active_pane(self.panes[0] if src in self.panes[0].views() else self.panes[1])
+            src.view().setFocus()
+            if paths:
+                self.toast(tr("Destination affichée dans l'autre panneau : appuyez à nouveau pour {action}",
+                              action=tr("déplacer") if move else tr("copier")))
+            return
+        if not paths:
+            return
+        dst = self.other_pane().current_view().current
+        if all(os.path.dirname(p) == dst for p in paths):
+            # the other pane shows this same folder (the split just opened on it): copying would
+            # only make "name (2)" copies, moving nothing; ask for a destination instead
+            self.toast(tr("Choisissez le dossier de destination dans l'autre panneau, puis recommencez"))
+            return
+        self.run_op("move" if move else "copy", paths, dst)
 
     OP_TITLES = {"copy": tr("Copie"), "move": tr("Déplacement"), "trash": tr("Mise à la corbeille"),
                  "delete": tr("Suppression")}
@@ -346,7 +365,7 @@ class FileActionsMixin:
                 QMessageBox.warning(self, APP_NAME, tr("{title} : certaines opérations ont échoué :", title=title) + "\n\n"
                                     + "\n".join(errors[:20]))
             if op == "trash":
-                done = len(paths) - len(worker.failed) - len(errors)
+                done = worker.trashed
                 if worker.failed and not worker.cancelled:
                     r = QMessageBox.question(self, APP_NAME,
                                              tr_n(len(worker.failed),
@@ -376,7 +395,12 @@ class FileActionsMixin:
     def trash(self):
         """Move the selection to the trash (in the background), offering permanent deletion
         for what cannot be trashed."""
-        self.run_op("trash", self.view().selected_paths())
+        paths = self.view().selected_paths()
+        if paths and all(trash_info(p) for p in paths):
+            # already in the trash: trashing again would lose where they came from
+            self.delete_perm()
+            return
+        self.run_op("trash", paths)
 
     def delete_perm(self):
         """Permanently delete the selection after confirmation (in the background)."""
@@ -405,8 +429,12 @@ class FileActionsMixin:
         paths = v.selected_paths()
         if not paths:   # the whole folder, as shown: hidden files only if they are visible
             show_hidden = self.settings.value("showHidden", False, bool)
-            paths = [os.path.join(v.current, n) for n in sorted(os.listdir(v.current))
-                     if show_hidden or not n.startswith(".")]
+            try:
+                names = sorted(os.listdir(v.current))
+            except OSError as e:
+                QMessageBox.warning(self, APP_NAME, str(e))
+                return
+            paths = [os.path.join(v.current, n) for n in names if show_hidden or not n.startswith(".")]
         if not paths:
             return
         dlg = BatchRenameDialog(self, paths)

@@ -138,10 +138,17 @@ class ThumbService(QObject):
             if self.ffmpegthumbnailer:
                 with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
                     out = tf.name
-                subprocess.run([self.ffmpegthumbnailer, "-i", path, "-o", out, "-s", "320", "-t", "15%", "-c", "png"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
-                img = QImage(out)
-                os.unlink(out)
+                try:
+                    subprocess.run([self.ffmpegthumbnailer, "-i", path, "-o", out, "-s", "320", "-t", "15%",
+                                    "-c", "png"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25)
+                    img = QImage(out)
+                except subprocess.TimeoutExpired:
+                    pass   # ffmpeg below may still manage
+                finally:
+                    try:
+                        os.unlink(out)
+                    except OSError:
+                        pass
             if img.isNull() and self.ffmpeg:
                 pos = 30.0
                 if self.ffprobe:
@@ -155,10 +162,13 @@ class ThumbService(QObject):
                     except (ValueError, subprocess.TimeoutExpired):
                         pass
                 for seek in (pos, 1.0, 0.0):
-                    r = subprocess.run([self.ffmpeg, "-v", "error", "-ss", f"{seek:.2f}", "-i", path, "-frames:v", "1",
-                                        "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
-                                        "-f", "image2pipe", "-vcodec", "png", "-"],
-                                       capture_output=True, timeout=25)
+                    try:
+                        r = subprocess.run([self.ffmpeg, "-v", "error", "-ss", f"{seek:.2f}", "-i", path,
+                                            "-frames:v", "1", "-vf", "scale=320:320:force_original_aspect_ratio=decrease",
+                                            "-f", "image2pipe", "-vcodec", "png", "-"],
+                                           capture_output=True, timeout=25)
+                    except subprocess.TimeoutExpired:
+                        continue
                     if r.stdout:
                         img.loadFromData(r.stdout, "PNG")
                         if not img.isNull():
@@ -234,6 +244,11 @@ class ThumbService(QObject):
         while len(self.cache) > self.limit:
             self.cache.popitem(last=False)
         self.ready.emit(path)
+
+    def forget(self, path: str):
+        """Drop the cached preview of a file that changed (the next paint loads it again)."""
+        self.cache.pop(path, None)
+        self.failed.pop(path, None)
 
     def forget_under(self, folder: str):
         """Drop cached previews of files inside folder."""

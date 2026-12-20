@@ -60,9 +60,15 @@ class FolderSearchMixin:
         for view in self.folder_views:
             view.viewport().update()
         self.proxy.sort(self.tree.header().sortIndicatorSection(), self.tree.header().sortIndicatorOrder())
-        first = self.proxy.index(0, 0, self.view().rootIndex())
-        if first.isValid():
-            self.view().selectionModel().setCurrentIndex(first, QItemSelectionModel.NoUpdate)
+        # the highlighted row and the one Enter opens must be the same: keep the current row if
+        # it still matches, else the first match becomes current and selected
+        v = self.view()
+        cur = v.currentIndex()
+        if not (cur.isValid() and cur.parent() == v.rootIndex()):
+            first = self.proxy.index(0, 0, v.rootIndex())
+            if first.isValid():
+                v.selectionModel().setCurrentIndex(
+                    first, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
         self._update_counts()
 
     def _show_results(self, on: bool):
@@ -81,6 +87,9 @@ class FolderSearchMixin:
         if self.b_content.isChecked():
             query = self.filter.text().strip()
             if len(query) < 2:
+                # too short to search: the previous query's results must not stay shown
+                self._search_token += 1
+                self.results.clear()
                 return
         else:
             query = self.filter.text().strip().lower()

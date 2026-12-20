@@ -274,6 +274,11 @@ class Sidebar(QWidget):
             sec.setHidden((bool(q) and not any_vis) or sec_hidden)
             if q and any_vis:
                 sec.setExpanded(True)
+        if not q:   # filter cleared: the sections the user had opened or closed, as they were
+            keep = self.win.settings.value("sideExpanded", ["bookmarks", "storage", "places"], list) or []
+            for i in range(self.tree.topLevelItemCount()):
+                sec = self.tree.topLevelItem(i)
+                sec.setExpanded(sec.data(0, SidebarDelegate.PATH) in keep)
 
     def _clicked(self, it, _col):
         """Toggle a section, or navigate to (or mount) the clicked entry."""
@@ -402,7 +407,13 @@ class Sidebar(QWidget):
         if obj is self.tree.viewport() and ev.type() == QEvent.MouseButtonRelease and ev.button() == Qt.MiddleButton:
             it = self.tree.itemAt(ev.position().toPoint())
             if it and it.data(0, SidebarDelegate.KIND) == "place":
-                self.win.active_pane.new_tab(it.data(0, SidebarDelegate.PATH), focus=False)
+                path = it.data(0, SidebarDelegate.PATH) or ""
+                if path.startswith("device:"):   # not mounted yet: mount, then open the tab
+                    dev = self.device(it.data(0, SidebarDelegate.DEVICE) or "")
+                    if dev is not None:
+                        self.win.mount_device(dev, lambda mp: self.win.active_pane.new_tab(mp, focus=False))
+                else:
+                    self.win.active_pane.new_tab(path, focus=False)
             return True
         if obj is self.head and ev.type() == QEvent.MouseButtonPress and ev.button() == Qt.LeftButton:
             self.win.start_move()
