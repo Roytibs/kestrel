@@ -402,11 +402,13 @@ class AppChooser(QDialog):
         self.resize(460, 560)
         self.mime = mime_name
         lay = QVBoxLayout(self)
-        lbl = QLabel(tr("Choisissez l'application pour ouvrir <b>{file}</b>", file=file_label) + "<br>"
-                     f"<span style='color:{T['dim']}'>"
-                     + tr("Type : {comment} ({mime})", comment=mime_comment, mime=mime_name) + "</span>")
+        lbl = QLabel(tr("Choisissez l'application pour ouvrir <b>{file}</b>", file=file_label))
         lbl.setWordWrap(True)
         lay.addWidget(lbl)
+        sub = QLabel(tr("Type : {comment} ({mime})", comment=mime_comment, mime=mime_name))
+        sub.setObjectName("infoKey")   # dim, from the stylesheet
+        sub.setWordWrap(True)
+        lay.addWidget(sub)
         self.search = QLineEdit()
         self.search.setPlaceholderText(tr("Rechercher une application…"))
         self.search.setClearButtonEnabled(True)
@@ -613,7 +615,7 @@ class PropertiesDialog(QDialog):
         """Add a horizontal separator line to a form."""
         f = QFrame()
         f.setFrameShape(QFrame.HLine)
-        f.setStyleSheet(f"color: {T['border']}")
+        f.setObjectName("formSep")   # colored by the stylesheet, so it follows the theme
         form.addRow(f)
 
     def _general(self):

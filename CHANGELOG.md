@@ -4,6 +4,15 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## Unreleased
+- A theme change reaches everything at once: dialogs left open (Properties, shortcut editor),
+  the dim columns of search results, and other Kestrel windows, which take the new theme
+  when activated.
+- AppImage: every PDF page in the inspector (read through Qt's PDF image plugin when QtPdf is
+  missing, as with pip PySide6), and the audio player (QtMultimedia and FFmpeg taken from
+  PySide6-Addons: +10 MB).
+- Tests: theme change with dialogs open, PDF pages without QtPdf, audio player.
+
 ## 1.5.22 — 2026-12-20
 
 - English interface. Kestrel follows the system language (French when the system is in

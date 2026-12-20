@@ -29,13 +29,18 @@ It runs [python-appimage](https://github.com/niess/python-appimage) (installed i
 virtualenv unless already on `PATH`) with the files in `recipe/`: a manylinux CPython 3.12,
 PySide6-Essentials from PyPI, and the `kestrel` package built from the checkout. It needs
 network access (the base Python AppImage, appimagetool and the wheels) and takes well under a
-minute once downloaded. The result is about 96 MB.
+minute once downloaded. The result is about 105 MB.
 
-What the AppImage lacks, compared with the distribution's PySide6:
-- **PDF pages**: the pip wheels have no QtPdf Python module. Qt's PDF image plugin is in
-  Essentials, so the inspector shows the first page as an image.
-- **Audio player**: QtMultimedia is in PySide6-Addons, which would add 37 MB. Add
-  `PySide6-Addons` to the requirements written by the script to include it.
+Compared with the distribution's PySide6:
+- **PDF pages**: the pip wheels have no QtPdf Python module. The inspector then reads every
+  page through Qt's PDF image plugin (in Essentials), rendered as they scroll into view;
+  only QtPdf's text selection is missing.
+- **Audio player**: QtMultimedia is in PySide6-Addons (154 MB installed). After
+  python-appimage has built the image, the script extracts it, adds only QtMultimedia and its
+  FFmpeg libraries from the Addons wheel of the same version (+10 MB to the AppImage) and
+  repacks it with `mksquashfs` (squashfs-tools). `KESTREL_AUDIO=0` skips that step. The
+  player needs the system's PulseAudio (or PipeWire's pulse) library; without it the
+  inspector shows no player.
 
 ### Repacking a previous release
 

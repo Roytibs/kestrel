@@ -127,8 +127,9 @@ the code and its comments.
 - **AppImage built from scratch** with `tools/build_appimage.sh` (December 2026): python-appimage
   bundles a manylinux CPython 3.12, PySide6-Essentials from PyPI and the package from the
   checkout, with the files in `recipe/`. Essentials rather than the full PySide6: the pip wheels
-  have no QtPdf module at all, and PySide6-Addons would only add the audio player for +37 MB
-  (96 MB → 133 MB). The previews that need them degrade to the plain ones.
+  have no QtPdf module at all (PDF pages come from Qt's PDF image plugin instead), and of
+  PySide6-Addons only QtMultimedia and FFmpeg are copied in, for the audio player
+  (96 MB → 105 MB instead of 133 MB with all of Addons).
 - **`app.py` split into modules** (December 2026), one per top-level part (folder view, pane,
   sidebar, pickers, path bar, transition, small widgets). The split follows the existing
   classes without changing them; the modules import each other without cycles (the back

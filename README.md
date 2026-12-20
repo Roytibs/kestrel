@@ -88,9 +88,8 @@ Kestrel runs these external tools when they are installed:
 
 ## AppImage
 
-Releases are distributed as `Kestrel-<version>-x86_64.AppImage` (embedded Python 3.12 and
-PySide6-Essentials; the AppImage shows a PDF as an image of its first page and has no audio
-player, see [docs/BUILDING.md](docs/BUILDING.md)). On first launch from an AppImage, Kestrel offers to install itself into
+Releases are distributed as `Kestrel-<version>-x86_64.AppImage` (embedded Python 3.12,
+PySide6-Essentials and the audio part of PySide6-Addons, see [docs/BUILDING.md](docs/BUILDING.md)). On first launch from an AppImage, Kestrel offers to install itself into
 `~/.local` (desktop entry, icons and a `kestrel` launcher). An AppImage manager such as Shelly
 works as well.
 

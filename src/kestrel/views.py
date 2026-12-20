@@ -219,6 +219,13 @@ class ResultItem(QTreeWidgetItem):
     """Result row with natural sort and numeric sort of sizes and dates. The matching lines
     under a file always stay in line order."""
 
+    dim_columns = ()   # columns drawn in the theme's dim color, read at each paint
+
+    def data(self, column, role):
+        if role == Qt.ForegroundRole and column in self.dim_columns:
+            return QColor(T["dim"])
+        return super().data(column, role)
+
     def __lt__(self, other):
         """Compare by the current sort column, then by natural name order."""
         la, lb = self.data(0, LINE_ROLE), other.data(0, LINE_ROLE)

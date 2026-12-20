@@ -188,7 +188,13 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         self.controls.show()
 
     def changeEvent(self, ev):
-        """Sync window buttons and frame styling on maximize/restore."""
+        """Sync window buttons and frame styling on maximize/restore; on activation, take the
+        theme another Kestrel window (another process) may have switched to."""
+        if ev.type() == QEvent.ActivationChange and self.isActiveWindow():
+            self.settings.sync()
+            dark = self.settings.value("dark", True, bool)
+            if bool(look.T.get("dark")) != dark:
+                self.set_theme(dark)
         if ev.type() == QEvent.WindowStateChange:
             self.controls.sync()
             root = self.centralWidget()
@@ -793,6 +799,8 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
                     view.viewport().update()
         self.preview.viewer.setBackgroundBrush(QColor(T["base"]))
         for w in QApplication.allWidgets():
+            if hasattr(w, "retheme"):
+                w.retheme()   # dialogs with colors set in code
             w.update()
 
     def toggle_scroll_debug(self, on):

@@ -67,6 +67,41 @@ if __import__("kestrel.previews", fromlist=["x"]).PdfPreview is not None:
     check("PDF : pages affichées", insp.stack.currentWidget() is insp.pdf and insp.pdf.pages() == 3)
 else:
     print("--   QtPdf absent : aperçu PDF non testé")
+# the PDF preview used without QtPdf (AppImage): pages from Qt's PDF image plugin
+from kestrel.previews import _PdfPagesPreview
+from PySide6.QtGui import QImageReader
+if b"pdf" in QImageReader.supportedImageFormats():
+    pp = _PdfPagesPreview(); pp.resize(320, 300); pp.show(); wait(100)
+    check("PDF sans QtPdf : 3 pages", pp.load(os.path.join(D, "rapport.pdf")) and pp.pages() == 3)
+    wait(300)
+    check("PDF sans QtPdf : première page dessinée", pp.pages_[0].pixmap() is not None and not pp.pages_[0].pixmap().isNull())
+    check("PDF sans QtPdf : page lointaine pas encore dessinée", 2 not in pp.rendered)
+    pp.area.verticalScrollBar().setValue(pp.area.verticalScrollBar().maximum()); wait(300)
+    check("PDF sans QtPdf : dernière page dessinée en bas", 2 in pp.rendered and pp.label.text().endswith("3 / 3"))
+    check("PDF sans QtPdf : fichier non PDF refusé", not pp.load(os.path.join(D, "code", "outil.py")))
+    pp.close()
+else:
+    print("--   module d'image PDF absent : aperçu PDF de secours non testé")
+
+# --- lecteur audio (QtMultimedia : PySide6 du système, ou Addons dans l'AppImage)
+import math, struct, wave
+wav = os.path.join(D, "bip.wav")
+with wave.open(wav, "wb") as wf:
+    wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(8000)
+    wf.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i / 8))) for i in range(16000)))
+if __import__("kestrel.previews", fromlist=["x"]).AudioPreview is not None:
+    v.navigate(D); wait(300)
+    v.select_names(["bip.wav"])
+    for _ in range(100):
+        wait(50)
+        if insp.audio is not None and insp.audio.player.duration() > 0:
+            break
+    check("audio : lecteur affiché", insp.stack.currentWidget() is insp.audio)
+    check(f"audio : durée lue ({insp.audio.player.duration()} ms)", 1900 <= insp.audio.player.duration() <= 2100)
+    check("audio : temps affiché", insp.audio.time.text().endswith("0:02"))
+    insp.audio.stop()
+else:
+    print("--   QtMultimedia absent : lecteur audio non testé")
 
 # --- recherche dans le contenu (ripgrep si présent)
 def search(text):

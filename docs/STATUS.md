@@ -48,10 +48,8 @@ Everything in the README's feature list is implemented and in daily use. The hea
 ## Known issues
 
 ### Behaviour
-- GPU rendering and the native title bar only take effect after a restart (the theme changes
-  at once). Other open Kestrel windows (separate processes) keep their theme until restarted.
-- A few transient dialogs (Properties, shortcut editor) take their colors when opened, so one
-  left open across a theme change keeps the old ones.
+- GPU rendering, the native title bar and the language only take effect after a restart (the
+  theme changes at once, in every Kestrel window).
 
 ### Possible UI freezes
 - Opening a folder of 60,000 entries still pauses the UI once: ~70 ms in the list and icon
@@ -68,9 +66,8 @@ Everything in the README's feature list is implemented and in daily use. The hea
   is now the largest module; `properties.py` (~1,200) comes next.
 
 ### Packaging
-- The AppImage uses PySide6-Essentials from PyPI: a PDF shows as an image of its first page
-  (no QtPdf module in the pip wheels) and there is no audio player (see
-  [BUILDING.md](BUILDING.md)).
+- The AppImage has no QtPdf (not in the pip wheels): PDF pages are images, without text
+  selection (see [BUILDING.md](BUILDING.md)).
 
 ## Ideas
 

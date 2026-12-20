@@ -81,5 +81,38 @@ radio(g, _tr("Automatique (langue du système)")).setChecked(True); wait(50)
 check("langue automatique enregistrée", QSettings("Kestrel", "Kestrel").value("language") == "auto")
 d.close(); wait(100)
 
+# ===== dialogs left open across a theme change, and a theme changed by another process
+from PySide6.QtCore import QEvent, Qt
+from PySide6.QtGui import QPalette
+from PySide6.QtWidgets import QFrame, QLabel
+from kestrel import look as _look
+from kestrel.properties import PropertiesDialog
+from kestrel.shortcuts import ShortcutsDialog as ShortcutDialog
+from kestrel.views import ResultItem
+w.set_theme(True); wait(50)
+open(os.path.join(tmp, "A", "f.txt"), "w").write("x")
+pd = PropertiesDialog(w, [os.path.join(tmp, "A", "f.txt")]); pd.show(); wait(300)
+sd = ShortcutDialog(w, w.acts, w.default_shortcuts, w.settings); sd.show(); wait(200)
+ri = ResultItem(["a", "b"]); ri.dim_columns = (1,)
+def fg(widget):
+    widget.ensurePolished(); return widget.palette().color(QPalette.WindowText).name()
+seps = [f for f in pd.findChildren(QFrame) if f.objectName() == "formSep"]
+check("séparateurs des Propriétés stylés", bool(seps) and fg(seps[0]) == _look.T["border"].lower())
+w.set_theme(False); wait(100)
+check("séparateurs des Propriétés au thème clair", fg(seps[0]) == _look.T["border"].lower())
+check("ligne d'état des raccourcis au thème clair", fg(sd.status) == _look.T["dim"].lower())
+more = [sd.table.item(r, 2) for r in range(sd.table.rowCount()) if sd.table.item(r, 2) is not None]
+check("raccourcis secondaires au thème clair", more and more[0].foreground().color().name() == _look.T["dim"].lower())
+check("colonnes grisées des résultats au thème clair", ri.data(1, Qt.ForegroundRole).name() == _look.T["dim"].lower())
+pd.close(); sd.close()
+QSettings("Kestrel", "Kestrel").setValue("dark", True)   # what another Kestrel process writes
+w.activateWindow(); wait(100)
+w.changeEvent(QEvent(QEvent.ActivationChange)) if not w.isActiveWindow() else None
+if w.isActiveWindow():
+    wait(100)
+    check("thème d'une autre fenêtre Kestrel repris à l'activation", bool(_look.T.get("dark")))
+else:
+    print("--   activation indisponible ici : reprise du thème non testée")
+
 print("\nTOUS LES TESTS OK" if not fails else f"\nÉCHEC ({len(fails)})")
 sys.stdout.flush(); os._exit(0 if not fails else 1)

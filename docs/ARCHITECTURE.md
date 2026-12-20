@@ -180,8 +180,9 @@ annotations only, imported under `TYPE_CHECKING`.
   - text preview (first 300 KB, binary files detected), coloured by `previews.CodeHighlighter`
     when the extension or shebang names a known language, and scrolled to the searched text
     during a search in contents;
-  - PDF pages (`previews.PdfPreview`, QtPdf) and an audio player (`previews.AudioPreview`,
-    QtMultimedia), each only when its module is installed;
+  - PDF pages (`previews.PdfPreview`: QtPdf when installed, else every page read through
+    Qt's PDF image plugin and rendered as it scrolls into view) and an audio player
+    (`previews.AudioPreview`, QtMultimedia, only when installed);
   - folder listing (up to 800 entries);
   - video thumbnail drawn as a film strip.
   

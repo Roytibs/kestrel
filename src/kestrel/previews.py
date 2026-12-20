@@ -1,19 +1,18 @@
 """Kestrel — richer previews for the inspector: syntax-highlighted code, PDF pages, audio player.
 
-The PDF and audio previews need the QtPdf and QtMultimedia modules. The distribution's PySide6
-(pacman) has both; the pip wheels have no QtPdf module and keep QtMultimedia in PySide6-Addons,
-which the AppImage leaves out. When one is missing, ``PdfPreview`` / ``AudioPreview`` is None
-and the inspector falls back to its plain previews (a PDF then shows as an image of its first
-page, through Qt's PDF image plugin).
+PDF pages come from QtPdf when it is installed (the distribution's PySide6 has it), else from
+Qt's PDF image plugin, which PySide6-Essentials has: the pip wheels have no QtPdf module. The
+audio player needs QtMultimedia (PySide6-Addons with pip). When a module is missing,
+``PdfPreview`` / ``AudioPreview`` is None and the inspector falls back to its plain previews.
 """
 from __future__ import annotations
 
 import os
 import re
 
-from PySide6.QtCore import QRegularExpression, QSize, Qt, QUrl
-from PySide6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QSlider, QToolButton, QVBoxLayout, QWidget
+from PySide6.QtCore import QRegularExpression, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QColor, QFont, QImageReader, QPixmap, QSyntaxHighlighter, QTextCharFormat
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QScrollArea, QSlider, QToolButton, QVBoxLayout, QWidget
 
 from .i18n import tr
 from .look import T, ui_icon
@@ -218,7 +217,125 @@ class _PdfPreview(QWidget):
         self.doc.close()
 
 
-PdfPreview = _PdfPreview if QPdfDocument is not None else None
+class _PdfPagesPreview(QWidget):
+    """The same preview without QtPdf: every page read through Qt's PDF image plugin, rendered
+    at the panel width when it scrolls into view (a few pages around it are kept)."""
+
+    MAX_PAGES = 500   # placeholders laid out; a longer PDF shows its first pages
+
+    def __init__(self):
+        super().__init__()
+        self.path = ""
+        self.count = 0
+        self.ratio = 1.414   # height / width of the first page
+        self.rendered = {}   # page -> width it was rendered at
+        self.label = QLabel()
+        self.label.setObjectName("counter")
+        self.area = QScrollArea()
+        self.area.setWidgetResizable(True)
+        self.area.setFrameShape(QFrame.NoFrame)
+        self.inner = QWidget()
+        self.col = QVBoxLayout(self.inner)
+        self.col.setContentsMargins(0, 0, 0, 0)
+        self.col.setSpacing(8)
+        self.area.setWidget(self.inner)
+        self.pages_ = []
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        lay.addWidget(self.label)
+        lay.addWidget(self.area, 1)
+        self._timer = QTimer(self, singleShot=True, interval=30, timeout=self._render_visible)
+        self.area.verticalScrollBar().valueChanged.connect(lambda _v: self._timer.start())
+
+    def load(self, path: str) -> bool:
+        """Open path; False if Qt cannot read it as a PDF."""
+        self.clear()
+        r = QImageReader(path, b"pdf")
+        if not r.canRead() or r.imageCount() < 1:
+            return False
+        size = r.size()
+        self.path, self.count = path, r.imageCount()
+        if size.width() > 0:
+            self.ratio = size.height() / size.width()
+        for _ in range(min(self.count, self.MAX_PAGES)):
+            page = QLabel()
+            page.setAlignment(Qt.AlignCenter)
+            page.setStyleSheet("background: white;")
+            self.col.addWidget(page)
+            self.pages_.append(page)
+        self.col.addStretch(1)
+        self.area.verticalScrollBar().setValue(0)
+        self._layout_pages()
+        self._page(0)
+        return True
+
+    def pages(self) -> int:
+        return self.count
+
+    def _page(self, i):
+        self.label.setText(tr("Page {i} / {n}", i=i + 1, n=self.count) if self.count else "")
+
+    def _width(self) -> int:
+        return max(120, self.area.viewport().width() - 2)
+
+    def _layout_pages(self):
+        """Size every placeholder for the current width; pages are drawn when visible."""
+        w = self._width()
+        for page in self.pages_:
+            page.setFixedSize(w, int(w * self.ratio))
+        self._timer.start()
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if self.pages_:
+            self._layout_pages()
+
+    def _render_visible(self):
+        """Render the pages in view (and one on each side); drop the far ones."""
+        if not self.pages_:
+            return
+        top = self.area.verticalScrollBar().value()
+        bottom = top + self.area.viewport().height()
+        w = self._width()
+        visible = [i for i, p in enumerate(self.pages_) if p.y() + p.height() >= top and p.y() <= bottom]
+        if not visible:
+            return
+        self._page(visible[0])
+        keep = set(range(max(0, visible[0] - 1), min(len(self.pages_), visible[-1] + 2)))
+        for i in list(self.rendered):
+            if i not in keep and abs(i - visible[0]) > 6:
+                self.pages_[i].clear(); del self.rendered[i]
+        dpr = self.devicePixelRatioF()
+        for i in sorted(keep):
+            if self.rendered.get(i) == w:
+                continue
+            r = QImageReader(self.path, b"pdf")
+            if not r.jumpToImage(i):
+                continue
+            r.setScaledSize(QSize(int(w * dpr), int(w * self.ratio * dpr)))
+            img = r.read()
+            if img.isNull():
+                continue
+            pm = QPixmap.fromImage(img)
+            pm.setDevicePixelRatio(dpr)
+            self.pages_[i].setPixmap(pm)
+            self.rendered[i] = w
+
+    def clear(self):
+        for page in self.pages_:
+            page.deleteLater()
+        self.pages_ = []
+        self.rendered = {}
+        while self.col.count():
+            self.col.takeAt(0)
+        self.count = 0
+        self.path = ""
+
+
+# without QtPdf, the image plugin; its load() fails, and the inspector falls back to the plain
+# preview, if that plugin is missing too
+PdfPreview = _PdfPreview if QPdfDocument is not None else _PdfPagesPreview
 
 # --------------------------------------------------------------------------
 # Audio

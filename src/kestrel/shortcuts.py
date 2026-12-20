@@ -115,6 +115,7 @@ class ShortcutsDialog(QDialog):
             self.table.setItem(r, 2, more)
         self.table.cellClicked.connect(self._drop_extra)
         self.status = QLabel()
+        self.status.setObjectName("shortcutStatus")   # dim, or red on a clash (stylesheet)
         self.status.setWordWrap(True)
         reset = QPushButton(ui_icon("refresh"), tr("Valeurs par défaut"))
         reset.setToolTip(tr("Remettre tous les raccourcis d'origine"))
@@ -151,17 +152,31 @@ class ShortcutsDialog(QDialog):
         bad = {k for keys in clash.values() for k in keys}
         for r, key in enumerate(self.keys):
             it = self.table.item(r, 0)
-            it.setForeground(QColor("#e5534b") if key in bad else self.table.palette().text().color())
+            it.setData(Qt.ForegroundRole, QColor("#e5534b") if key in bad else None)   # None: the theme's text
         if clash:
             t, keys = next(iter(clash.items()))
             names = tr(" et ").join(tr("« {action} »", action=self.acts[k].text().replace("&", "")) for k in keys)
             self.status.setText(tr("{shortcut} est donné à {actions}.",
                                    shortcut=QKeySequence(t).toString(QKeySequence.NativeText), actions=names))
-            self.status.setStyleSheet("color: #e5534b")
+            self._set_clash(True)
         else:
             self.status.setText(tr("Cliquez sur un raccourci puis appuyez sur les nouvelles touches."))
-            self.status.setStyleSheet(f"color: {T['dim']}")
+            self._set_clash(False)
         self.ok.setEnabled(not clash)
+
+    def _set_clash(self, on: bool):
+        """Color the status line through the stylesheet (dim, or red on a clash)."""
+        if self.status.property("clash") != on:
+            self.status.setProperty("clash", on)
+            self.status.style().unpolish(self.status)
+            self.status.style().polish(self.status)
+
+    def retheme(self):
+        """Called after a theme change: recolor the dim cells (the rest follows the stylesheet)."""
+        for r in range(self.table.rowCount()):
+            it = self.table.item(r, 2)
+            if it is not None:
+                it.setForeground(QColor(T["dim"]))
 
     def _drop_extra(self, row, col):
         """A click in the "Aussi" column removes that action's other shortcuts."""

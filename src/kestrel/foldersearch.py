@@ -8,11 +8,10 @@ import threading
 import time
 
 from PySide6.QtCore import QItemSelectionModel, Qt, Slot
-from PySide6.QtGui import QColor
 
 from .core import content_search, human_size
 from .i18n import LANG, date_strftime, tr, tr_n
-from .look import T, icon_for
+from .look import icon_for
 from .views import LINE_ROLE, ResultItem
 
 
@@ -156,7 +155,6 @@ class FolderSearchMixin:
                 it.setToolTip(4, tr("Ligne {n} : {line}", n=hits[0][0], line=hits[0][1]) if len(hits) == 1
                               else tr("{n} lignes contiennent ce texte", n=len(hits)))
                 it.setTextAlignment(4, int(Qt.AlignRight | Qt.AlignVCenter))
-                it.setForeground(4, QColor(T["dim"]))
                 for n, text in hits:
                     child = ResultItem([text])
                     child.setData(0, Qt.UserRole, p)
@@ -169,9 +167,7 @@ class FolderSearchMixin:
             it.setData(1, Qt.UserRole, is_dir)
             it.setData(2, Qt.UserRole, -1 if is_dir else size)
             it.setData(3, Qt.UserRole, mtime)
-            it.setForeground(1, QColor(T["dim"]))
-            it.setForeground(2, QColor(T["dim"]))
-            it.setForeground(3, QColor(T["dim"]))
+            it.dim_columns = (1, 2, 3, 4)
             it.setTextAlignment(2, int(Qt.AlignRight | Qt.AlignVCenter))
             self.results.addTopLevelItem(it)
             if hits:
