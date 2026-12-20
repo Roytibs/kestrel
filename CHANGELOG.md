@@ -4,7 +4,8 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
-## Unreleased
+## 1.5.23 — 2026-12-20
+
 - A theme change reaches everything at once: dialogs left open (Properties, shortcut editor),
   the dim columns of search results, and other Kestrel windows, which take the new theme
   when activated.
