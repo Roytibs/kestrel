@@ -271,6 +271,19 @@ def content_search(token, root: str, query: str, show_hidden: bool, stale, emit)
     emit(token, batch, True, files)
 
 
+
+def python_interpreter() -> str:
+    """The Python binary running Kestrel, to start a stdlib-only script (the indexer).
+    sys.executable will not do: in the AppImage it can name the AppImage itself, which starts
+    Kestrel again instead of the script (each indexer then started another Kestrel)."""
+    try:
+        exe = os.path.realpath("/proc/self/exe")
+    except OSError:
+        exe = ""
+    if exe and os.path.basename(exe).startswith("python") and os.access(exe, os.X_OK):
+        return exe
+    return sys.executable
+
 class FileIndex(QObject):
     """In-memory index of every path under the given roots, used by "Go to".
 
@@ -305,7 +318,7 @@ class FileIndex(QObject):
         self.proc.readyReadStandardError.connect(self._proc_progress)
         self.proc.finished.connect(self._proc_finished)
         self.proc.errorOccurred.connect(self._proc_error)
-        self.proc.start(sys.executable, ["-I", script, self._out, str(self.limit)] + list(self.roots))
+        self.proc.start(python_interpreter(), ["-I", script, self._out, str(self.limit)] + list(self.roots))
 
     def _proc_progress(self):
         """Forward the latest entry count reported on the indexer's stderr."""

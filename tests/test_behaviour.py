@@ -147,5 +147,14 @@ for flag in sorted({True, False} if saved else {False}):
               refused and not os.path.exists(os.path.join(T_DIR, "dehors.txt")))
 _arch._HAS_DATA_FILTER = saved
 
+# the indexer is started with the Python binary itself: in the AppImage sys.executable can be
+# the AppImage, and each indexer then started another Kestrel (1.5.21 → 1.5.25)
+import subprocess as _sp
+from kestrel.core import python_interpreter
+py = python_interpreter()
+check(f"interpréteur de l'indexeur : {py}", os.path.basename(py).startswith("python") and
+      _sp.run([py, "-I", "-c", "import sys; print(sys.version_info[0])"], capture_output=True,
+              text=True, timeout=30).stdout.strip() == "3")
+
 print("TOUS LES TESTS OK" if not fails else "ÉCHEC")
 sys.exit(1 if fails else 0)

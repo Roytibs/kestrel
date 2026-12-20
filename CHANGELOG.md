@@ -4,6 +4,15 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## Unreleased
+- Fixed, AppImage: Kestrel kept opening new windows at start. The "Go to" indexer was started
+  with sys.executable, which inside the AppImage names the AppImage itself: each indexer
+  started a whole new Kestrel (with the indexer's path as a folder to open), which started
+  another indexer, and so on. Affected every AppImage from 1.5.21 to 1.5.25, whenever the
+  index had to be built. The indexer now runs with the Python binary itself.
+- The AppImage workflow now starts the AppImage for real and fails unless exactly one
+  Kestrel runs and the index gets built.
+
 ## 1.5.25 — 2026-12-20
 
 - Changing the language in Options offers "Redémarrer maintenant" / "Restart now": Kestrel
