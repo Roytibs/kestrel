@@ -62,11 +62,14 @@ v.navigate(os.path.join(D, "code")); wait(300)
 v.select_names(["outil.py"]); wait(400)
 check("code : texte coloré", insp.stack.currentWidget() is insp.text and insp._highlighter is not None)
 v.navigate(D); wait(300)
-if __import__("kestrel.previews", fromlist=["x"]).PdfPreview is not None:
+from PySide6.QtGui import QImageReader
+# PDF pages through QtPdf, else through Qt's PDF image plugin (which may fail to load)
+if __import__("kestrel.previews", fromlist=["x"]).QPdfDocument is not None \
+        or b"pdf" in QImageReader.supportedImageFormats():
     v.select_names(["rapport.pdf"]); wait(500)
     check("PDF : pages affichées", insp.stack.currentWidget() is insp.pdf and insp.pdf.pages() == 3)
 else:
-    print("--   QtPdf absent : aperçu PDF non testé")
+    print("--   ni QtPdf ni module d'image PDF : aperçu PDF non testé")
 # the PDF preview used without QtPdf (AppImage): pages from Qt's PDF image plugin
 from kestrel.previews import _PdfPagesPreview
 from PySide6.QtGui import QImageReader

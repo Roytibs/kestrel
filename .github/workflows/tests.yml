@@ -38,5 +38,5 @@ jobs:
 
       - name: Test suites
         env:
-          KESTREL_TEST_SLOW: "3"   # timing limits x3 on shared runners
+          KESTREL_TEST_SLOW: "4"   # timing limits x4 on shared runners
         run: PYTHON=python tools/run_tests.sh
