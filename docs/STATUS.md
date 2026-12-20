@@ -1,6 +1,6 @@
 # Project status — December 2026
 
-**Version 1.5.20** plus the unreleased changes in [CHANGELOG.md](../CHANGELOG.md). Its author
+**Version 1.5.22** (see [CHANGELOG.md](../CHANGELOG.md)). Its author
 uses it daily from the sources, through a `kestrel-dev` launcher (`python3 -m kestrel` with
 `PYTHONPATH` pointing at `src/`), so every change is live at the next start. No AppImage is
 installed; `tools/build_appimage.sh` builds one when a release is wanted.
@@ -12,6 +12,7 @@ installed; `tools/build_appimage.sh` builds one when a release is wanted.
 - **1.5.16 → 1.5.20.** Developed locally with Claude Code and released as repacked AppImages:
   window chrome, tabs, icon, custom folder model (`DirModel`) for fast large folders.
 - **1.5.18.** Code published to Git for the first time, documented in English.
+- **1.5.22** (2026-12-20): English interface (system language or Options), French plurals.
 - **1.5.21** (2026-12-19), the first GitHub release, its AppImage built from scratch:
   - Rounded window and tabs.
   - Tree view.
