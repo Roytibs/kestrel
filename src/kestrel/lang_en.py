@@ -498,6 +498,7 @@ CATALOG = {
     '{key} :': '{key}:',
     '{name} : {error}': '{name}: {error}',
     '{name} tient encore ce rôle : fermez-le une fois pour que Kestrel prenne le relais': '{name} still holds this role: close it once and Kestrel takes over',
+    "{name} tourne en arrière-plan, sans fenêtre, et répond encore aux autres applications à la place de Kestrel (par exemple « Afficher dans le dossier » de Firefox).\n\nL'arrêter pour que Kestrel prenne le relais ? Il ne sera plus relancé pour ce rôle.": "{name} runs in the background, with no window, and still answers other applications instead of Kestrel (for example Firefox's “Show in folder”).\n\nStop it so that Kestrel takes over? It will not be started again for this role.",
     '{n} conflit': '{n} conflict',
     '{n} conflits': '{n} conflicts',
     '{n} dossier': '{n} folder',

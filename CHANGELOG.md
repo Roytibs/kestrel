@@ -4,6 +4,14 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## 1.5.28 — 2026-12-20
+
+- Default file manager: Dolphin's background helper ("dolphin --daemon", no window) kept the
+  FileManager1 service until the session ended, so Firefox's "Show in folder" still opened
+  Dolphin and "close it once" could not be done. Kestrel now detects such a helper (Dolphin's
+  --daemon, Nautilus's --gapplication-service) when the option is turned on or at start, and
+  offers to stop it; Kestrel then gets the service, and the helper is not started again for it.
+
 ## 1.5.27 — 2026-12-20
 
 - New option, Options → System → "Default file manager": Kestrel takes the desktop's file

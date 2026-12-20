@@ -108,6 +108,33 @@ def owner() -> str:
     return reply.value() if reply.isValid() else ""
 
 
+def owner_pid() -> int:
+    """Process id of the service's current owner (0 if none or unknown)."""
+    who = owner()
+    if not who:
+        return 0
+    reply = QDBusConnection.sessionBus().interface().servicePid(who)
+    try:
+        return int(reply.value()) if reply.isValid() else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def background_owner() -> int:
+    """Pid of the owner if it is another file manager's windowless helper, started only to
+    serve this name (Dolphin's "dolphin --daemon", Nautilus's "--gapplication-service"…): it
+    stays until the session ends, so "close it" cannot be asked of the user. 0 otherwise."""
+    pid = owner_pid()
+    if not pid or pid == os.getpid():
+        return 0
+    try:
+        args = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+    except OSError:
+        return 0
+    flags = {a.decode(errors="replace") for a in args[1:] if a}
+    return pid if flags & {"--daemon", "--gapplication-service"} and "kestrel" not in args[0].decode(errors="replace").lower() else 0
+
+
 def owner_name() -> str:
     """Process name of the service's current owner ("" if unknown)."""
     iface = QDBusConnection.sessionBus().interface()

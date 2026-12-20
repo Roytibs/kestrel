@@ -8,11 +8,13 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 
 from PySide6.QtCore import (QEvent, QLibraryInfo, QLocale, QPoint, QSettings, QStandardPaths, Qt,
                             QTimer, QTranslator, QUrl)
 from PySide6.QtCore import QRect
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QIcon, QKeySequence, QPalette
+from PySide6.QtDBus import QDBusConnection
 from PySide6.QtWidgets import (QApplication, QDialog, QMainWindow, QMessageBox, QScrollBar,
                                QSplitter, QVBoxLayout, QWidget)
 
@@ -948,6 +950,33 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
             uninstall()
             QMessageBox.information(self, APP_NAME, tr("Kestrel a été désinstallé."))
 
+    def take_over_fm1(self) -> bool:
+        """If the file manager service is held by another file manager's background helper
+        (no window: "close it" cannot work), offer to stop it so that Kestrel gets the name.
+        True if it was stopped and Kestrel now holds the service."""
+        pid = fm1.background_owner()
+        if not pid:
+            return False
+        name = fm1.owner_name() or tr("une autre application")
+        if QMessageBox.question(self, APP_NAME, tr(
+                "{name} tourne en arrière-plan, sans fenêtre, et répond encore aux autres applications "
+                "à la place de Kestrel (par exemple « Afficher dans le dossier » de Firefox).\n\n"
+                "L'arrêter pour que Kestrel prenne le relais ? Il ne sera plus relancé pour ce rôle.",
+                name=name)) != QMessageBox.Yes:
+            return False
+        import signal
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            return False
+        for _ in range(30):   # the queued request gets the name when the helper quits
+            QApplication.processEvents()
+            time.sleep(0.1)
+            if fm1.owner() == QDBusConnection.sessionBus().baseService():
+                self.toast(tr("Kestrel est l'explorateur de fichiers par défaut"))
+                return True
+        return False
+
     def set_default_file_manager(self, on: bool, quiet: bool = False):
         """Make Kestrel the desktop's file manager (folders, FileManager1 requests such as
         Firefox's "Show in folder"), or give the role back to the system's."""
@@ -964,6 +993,8 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
             return
         if problem == "no-desktop-entry":
             self.toast(tr("Aucune entrée de menu Kestrel : les dossiers restent associés à l'explorateur actuel"))
+        elif not owns and self.take_over_fm1():
+            return
         elif not owns:
             name = fm1.owner_name() or tr("une autre application")
             self.toast(tr("{name} tient encore ce rôle : fermez-le une fois pour que Kestrel prenne le relais",
@@ -1110,6 +1141,8 @@ def main():
             cmd, env = MainWindow.launch_command()
             fm1.write_service_file(cmd, env)   # an updated AppImage has another file name
         owns = fm1.register(w.handle_fm1)
+        if not owns and not dbus_started and fm1.background_owner():
+            QTimer.singleShot(800, w.take_over_fm1)
         if dbus_started:
             # nothing to do if another Kestrel got the name, or if no request comes
             QTimer.singleShot(0 if not owns else 20000, lambda: w.isVisible() or app.quit())
