@@ -8,11 +8,15 @@
 # downloads the base Python AppImage and appimagetool; pip downloads PySide6), and python3
 # with venv. python-appimage is installed in a throwaway virtualenv unless it is on PATH.
 #
-# The pip PySide6 wheels have no QtPdf Python module: the AppImage shows PDF pages through
-# Qt's PDF image plugin (in Essentials). The audio player needs QtMultimedia, which is in
-# PySide6-Addons (154 MB installed): only QtMultimedia and its FFmpeg libraries are taken from
-# it (~60 MB installed, ~25 MB in the AppImage), added after python-appimage has built the
-# image, which is then repacked (needs squashfs-tools). KESTREL_AUDIO=0 leaves them out.
+# After python-appimage has built the image, two parts PySide6-Essentials lacks are added and
+# the image is repacked (needs squashfs-tools, and 7z or bsdtar):
+# - the audio player: QtMultimedia and its FFmpeg libraries from the PySide6-Addons wheel of
+#   the same version (154 MB installed; this part ~60 MB, +10 MB to the AppImage);
+#   KESTREL_AUDIO=0 leaves it out;
+# - PDF pages: libQt6Pdf, which Qt's PDF image plugin (in Essentials) needs and no PyPI wheel
+#   has, from Qt's own binaries of the same version on download.qt.io (+2 MB);
+#   KESTREL_PDF=0 leaves it out. The pip wheels have no QtPdf Python module either: the
+#   inspector shows PDF pages through that image plugin.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 OUT=$(readlink -f "${1:-.}")
@@ -33,17 +37,21 @@ printf 'PySide6-Essentials\n%s\n' "$ROOT" > "$WORK/recipe/requirements.txt"
 (cd "$WORK" && "$PA" build app -p 3.12 -l manylinux2014_x86_64 "$WORK/recipe")
 IMG="$WORK/Kestrel-x86_64.AppImage"
 
-if [ "${KESTREL_AUDIO:-1}" != 0 ]; then
-    # audio player: QtMultimedia and FFmpeg from PySide6-Addons, same version as Essentials
+AUDIO=${KESTREL_AUDIO:-1}; PDF=${KESTREL_PDF:-1}
+if [ "$AUDIO" != 0 ] || [ "$PDF" != 0 ]; then
     OFFSET=$("$IMG" --appimage-offset)
     (cd "$WORK" && "$IMG" --appimage-extract >/dev/null)
     R="$WORK/squashfs-root"
     SP=$(dirname "$(find "$R" -path '*/site-packages/PySide6/__init__.py' | head -n1)")
     PSV=$(ls -d "$(dirname "$SP")"/pyside6_essentials-*.dist-info | sed 's/.*essentials-\(.*\)\.dist-info/\1/')
+fi
+
+if [ "$AUDIO" != 0 ]; then
+    # audio player: QtMultimedia and FFmpeg from PySide6-Addons, same version as Essentials
     python3 -m venv "$WORK/dl" && "$WORK/dl/bin/pip" download -q --no-deps --only-binary=:all: \
         "PySide6-Addons==$PSV" -d "$WORK/addons"
     python3 - "$WORK"/addons/*.whl "$(dirname "$SP")" <<'PY'
-import sys, zipfile
+import os, sys, zipfile
 wheel, site = sys.argv[1], sys.argv[2]
 def wanted(n):
     if "Quick" in n or "/qml/" in n:
@@ -56,14 +64,53 @@ names = [n for n in z.namelist() if wanted(n)]
 for n in names:
     z.extract(n, site)
     if n.endswith(".so") or ".so." in n:
-        import os; os.chmod(os.path.join(site, n), 0o755)
+        os.chmod(os.path.join(site, n), 0o755)
 print(f"audio: {len(names)} files from {wheel.rsplit('/', 1)[-1]}")
 PY
+fi
+
+if [ "$PDF" != 0 ]; then
+    # PDF pages: Qt's PDF image plugin is in Essentials but needs libQt6Pdf, which no PyPI
+    # wheel has. Take it from Qt's own binaries of the same version (checked by SHA-1).
+    python3 - "$PSV" "$WORK/qtpdf.7z" <<'PY'
+import hashlib, re, sys, urllib.request, xml.etree.ElementTree as ET
+ver, out = sys.argv[1], sys.argv[2]
+base = f"https://download.qt.io/online/qtsdkrepository/linux_x64/extensions/qtpdf/{ver.replace('.', '')}/"
+get = lambda url: urllib.request.urlopen(url, timeout=60).read()
+builds = sorted(set(re.findall(r'href="(\d+)/"', get(base).decode())), key=int)
+if not builds:
+    sys.exit(f"no Qt PDF {ver} build at {base}")
+repo = f"{base}{builds[-1]}/x86_64/"
+pkg = next(p for p in ET.fromstring(get(repo + "Updates.xml")).iter("PackageUpdate")
+           if p.findtext("Name").endswith("linux_gcc_64"))
+name, version = pkg.findtext("Name"), pkg.findtext("Version")
+archive = pkg.findtext("DownloadableArchives").split(",")[0].strip()
+url = f"{repo}{name}/{version}{archive}"
+data = get(url)
+if hashlib.sha1(data).hexdigest() != get(url + ".sha1").decode().split()[0]:
+    sys.exit(f"SHA-1 mismatch for {url}")
+open(out, "wb").write(data)
+print(f"pdf: {url.rsplit('/', 1)[-1]}")
+PY
+    # only the library file itself (the archive's chained symlinks upset 7z), then its soname link
+    mkdir -p "$WORK/qtpdf"
+    if command -v bsdtar >/dev/null 2>&1; then
+        bsdtar -xf "$WORK/qtpdf.7z" -C "$WORK/qtpdf" 'lib/libQt6Pdf.so.6.*'
+    else
+        7z x -y -o"$WORK/qtpdf" "$WORK/qtpdf.7z" 'lib/libQt6Pdf.so.6.*' >/dev/null
+    fi
+    LIB=$(ls "$WORK"/qtpdf/lib/libQt6Pdf.so.6.* | head -n1)
+    cp "$LIB" "$SP/Qt/lib/"
+    ln -sf "$(basename "$LIB")" "$SP/Qt/lib/libQt6Pdf.so.6"
+    echo "pdf: $(basename "$LIB")"
+fi
+
+if [ "$AUDIO" != 0 ] || [ "$PDF" != 0 ]; then
     mksquashfs "$R" "$WORK/fs.sqfs" -root-owned -noappend -comp zstd -quiet >/dev/null
-    head -c "$OFFSET" "$IMG" > "$WORK/audio.AppImage"
-    cat "$WORK/fs.sqfs" >> "$WORK/audio.AppImage"
-    chmod +x "$WORK/audio.AppImage"
-    IMG="$WORK/audio.AppImage"
+    head -c "$OFFSET" "$IMG" > "$WORK/full.AppImage"
+    cat "$WORK/fs.sqfs" >> "$WORK/full.AppImage"
+    chmod +x "$WORK/full.AppImage"
+    IMG="$WORK/full.AppImage"
 fi
 
 mkdir -p "$OUT"

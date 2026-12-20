@@ -4,6 +4,13 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## Unreleased
+- AppImage: PDF pages on every system. Qt's PDF image plugin needs libQt6Pdf, which the pip
+  wheels lack: the 1.5.23 AppImage read PDFs only where the system had Qt's own library. The
+  build now bundles libQt6Pdf from Qt's binaries of the same version (+2 MB).
+- A new workflow builds the AppImage on a machine without Qt and runs the tests with its
+  Python (release tags, or on demand).
+
 ## 1.5.23 — 2026-12-20
 
 - A theme change reaches everything at once: dialogs left open (Properties, shortcut editor),

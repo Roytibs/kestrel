@@ -129,7 +129,8 @@ the code and its comments.
   checkout, with the files in `recipe/`. Essentials rather than the full PySide6: the pip wheels
   have no QtPdf module at all (PDF pages come from Qt's PDF image plugin instead), and of
   PySide6-Addons only QtMultimedia and FFmpeg are copied in, for the audio player
-  (96 MB → 105 MB instead of 133 MB with all of Addons).
+  (96 MB → 105 MB instead of 133 MB with all of Addons). `libQt6Pdf`, needed by the PDF
+  image plugin and in no wheel, comes from Qt's own binaries of the same version (+2 MB).
 - **`app.py` split into modules** (December 2026), one per top-level part (folder view, pane,
   sidebar, pickers, path bar, transition, small widgets). The split follows the existing
   classes without changing them; the modules import each other without cycles (the back

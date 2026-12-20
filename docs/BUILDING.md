@@ -29,12 +29,17 @@ It runs [python-appimage](https://github.com/niess/python-appimage) (installed i
 virtualenv unless already on `PATH`) with the files in `recipe/`: a manylinux CPython 3.12,
 PySide6-Essentials from PyPI, and the `kestrel` package built from the checkout. It needs
 network access (the base Python AppImage, appimagetool and the wheels) and takes well under a
-minute once downloaded. The result is about 105 MB.
+minute once downloaded. The result is about 108 MB.
 
 Compared with the distribution's PySide6:
 - **PDF pages**: the pip wheels have no QtPdf Python module. The inspector then reads every
   page through Qt's PDF image plugin (in Essentials), rendered as they scroll into view;
-  only QtPdf's text selection is missing.
+  only QtPdf's text selection is missing. That plugin needs `libQt6Pdf.so.6`, which no PyPI
+  wheel has (without it the plugin silently fails to load, unless the system happens to have
+  Qt's own): the script takes it from Qt's binaries of the same version on download.qt.io
+  (`extensions/qtpdf`, checked by SHA-1, +2 MB). `KESTREL_PDF=0` skips that step.
+- **Checked on a machine without Qt**: the `AppImage` workflow (release tags, or run by
+  hand) builds the image on Ubuntu and runs the test suites with its embedded Python.
 - **Audio player**: QtMultimedia is in PySide6-Addons (154 MB installed). After
   python-appimage has built the image, the script extracts it, adds only QtMultimedia and its
   FFmpeg libraries from the Addons wheel of the same version (+10 MB to the AppImage) and

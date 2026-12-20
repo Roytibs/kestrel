@@ -1,0 +1,49 @@
+name: AppImage
+
+# Builds the AppImage on a machine without Qt and runs the test suites with its embedded
+# Python: the bundled parts (audio, libQt6Pdf) must work on their own. Runs for release tags
+# and on demand; the AppImage is kept as a build artifact for a week.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Build tools and the libraries Qt needs at run time
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            squashfs-tools libarchive-tools \
+            libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 libglib2.0-0 \
+            fonts-dejavu-core ripgrep ffmpeg libpulse0
+
+      - name: Build the AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"   # no FUSE on the runners
+        run: tools/build_appimage.sh dist
+
+      - name: Test suites with the AppImage's Python
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          KESTREL_TEST_SLOW: "4"
+        run: |
+          cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE"/dist/Kestrel-*-x86_64.AppImage --appimage-extract >/dev/null
+          PY=$(ls "$RUNNER_TEMP"/squashfs-root/opt/python3*/bin/python3.* | grep -v config | head -n1)
+          "$PY" -I -c "from PySide6.QtGui import QImageReader; assert b'pdf' in QImageReader.supportedImageFormats(), 'no PDF image plugin'; print('PDF image plugin OK')"
+          cd "$GITHUB_WORKSPACE" && PYTHON="$PY" tools/run_tests.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kestrel-AppImage
+          path: dist/Kestrel-*-x86_64.AppImage
+          retention-days: 7
