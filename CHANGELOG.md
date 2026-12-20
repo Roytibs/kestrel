@@ -4,7 +4,8 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
-## Unreleased
+## 1.5.26 — 2026-12-20
+
 - Fixed, AppImage: Kestrel kept opening new windows at start. The "Go to" indexer was started
   with sys.executable, which inside the AppImage names the AppImage itself: each indexer
   started a whole new Kestrel (with the indexer's path as a folder to open), which started

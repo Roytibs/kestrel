@@ -1,6 +1,6 @@
 # Project status — December 2026
 
-**Version 1.5.25** (see [CHANGELOG.md](../CHANGELOG.md)). Its author
+**Version 1.5.26** (see [CHANGELOG.md](../CHANGELOG.md)). Its author
 uses it daily from the sources, through a `kestrel-dev` launcher (`python3 -m kestrel` with
 `PYTHONPATH` pointing at `src/`), so every change is live at the next start. No AppImage is
 installed; `tools/build_appimage.sh` builds one when a release is wanted.
@@ -12,6 +12,7 @@ installed; `tools/build_appimage.sh` builds one when a release is wanted.
 - **1.5.16 → 1.5.20.** Developed locally with Claude Code and released as repacked AppImages:
   window chrome, tabs, icon, custom folder model (`DirModel`) for fast large folders.
 - **1.5.18.** Code published to Git for the first time, documented in English.
+- **1.5.26** (2026-12-20): fixes the AppImage starting Kestrel over and over (1.5.21–1.5.25).
 - **1.5.25** (2026-12-20): restart button for the language, "Open in new window" fixed from sources, look.py split.
 - **1.5.24** (2026-12-20): the AppImage reads PDF pages on systems without Qt (bundled libQt6Pdf).
 - **1.5.23** (2026-12-20): theme change reaches every window and dialog; AppImage with every PDF page and the audio player.
