@@ -53,7 +53,7 @@ annotations only, imported under `TYPE_CHECKING`.
     icons, sizes, dates and counts. It doesn't sort itself: `sort()` forwards to
     `DirModel.sort_entries()`. It caches `data()` per (row, column, role, id), up to 60k
     entries, and clears the cache on any model signal.
-  - Folder sizes and counts come from the background `StatsService` (in `look.py`). `…` means
+  - Folder sizes and counts come from the background `StatsService` (in `thumbs.py`). `…` means
     pending, `+` means partial.
 - **`FolderView`: one tab.**
   - Toolbar with back/forward/up and history, the lock and bookmark buttons, the `PathBar` and
@@ -129,11 +129,16 @@ annotations only, imported under `TYPE_CHECKING`.
   `isDir`, `size`, `lastModified`, `fileInfo`, `type`, `setFilter` (hidden files),
   `directoryLoaded`.
 
-### `look.py` — look and feel
+### Look and feel: `look.py` and its modules
 
-- **Palette.** `DARK` and `LIGHT` dicts. The global `T` holds the active palette, and
+`look.py` was one 1,800-line module until December 2026. It now keeps the stylesheet and
+`set_palette()`, and re-exports the names of five modules, so `look.X` still works:
+`palette.py`, `icons.py`, `thumbs.py`, `scrolling.py`, `delegates.py` (no behaviour change;
+none of them imports `look`, so there is no cycle).
+
+- **Palette** (`palette.py`). `DARK` and `LIGHT` dicts. The global `T` holds the active palette, and
   `set_palette()` swaps its contents.
-- **Icons.** All icons are SVG strings in the source:
+- **Icons** (`icons.py`). All icons are SVG strings in the source:
   - `LINE`: line pictograms in the theme colour.
   - `COLOR`: folders, special places, devices.
   - `_file_svg()`: per-category file icons.
@@ -141,15 +146,15 @@ annotations only, imported under `TYPE_CHECKING`.
   They are written to `~/.cache/Kestrel/icons/` (only when their content changes) so the
   stylesheet can reference them with `url()`. `QIcon`s are memoised. `icon_for()` handles XDG
   special folders, the trash, symlinks and file types.
-- **Stylesheet.** `stylesheet()` returns one QSS f-string built from `T`.
-- **`ThumbService`.** A pool of 2–4 threads with a 2,000-pixmap LRU cache. It reads and writes
+- **Stylesheet** (`look.py`). `stylesheet()` returns one QSS f-string built from `T`.
+- **`ThumbService`** (`thumbs.py`, like `StatsService`). A pool of 2–4 threads with a 2,000-pixmap LRU cache. It reads and writes
   the shared freedesktop thumbnail cache (`~/.cache/thumbnails`). Video frames come from
   `ffmpegthumbnailer`, or `ffmpeg` as a fallback.
 - **`StatsService`.** A worker that computes folder size and item count. It stops after 40k
   entries or 2 s and marks the result as partial.
-- **`SmoothScroller`.** Critically damped spring animation driven by a precise timer at the
+- **`SmoothScroller`** (`scrolling.py`). Critically damped spring animation driven by a precise timer at the
   screen refresh rate. Touchpad input is followed directly.
-- **Item delegates.** `NameDelegate`, `ListDelegate`, `GridDelegate`, `SidebarDelegate` and
+- **Item delegates** (`delegates.py`). `NameDelegate`, `ListDelegate`, `GridDelegate`, `SidebarDelegate` and
   `ActionDelegate`. At fractional display scales, `cached_item_paint` renders each row once
   to a pixmap.
 

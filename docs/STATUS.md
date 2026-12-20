@@ -50,13 +50,17 @@ Everything in the README's feature list is implemented and in daily use. The hea
 ## Known issues
 
 ### Behaviour
-- GPU rendering, the native title bar and the language only take effect after a restart (the
-  theme changes at once, in every Kestrel window).
+- GPU rendering and the native title bar only take effect after a restart (the theme changes
+  at once, in every Kestrel window). A language change offers to restart Kestrel at once,
+  reopening the same tabs.
 
 ### Possible UI freezes
 - Opening a folder of 60,000 entries still pauses the UI once: ~70 ms in the list and icon
   views, ~200 ms in Détails, where QTreeView lays out every row through two Python flags()
-  calls (~130 ms at that size, a floor while the model is written in Python).
+  calls and one index() call (measured again in December 2026: the C++→Python calls are the
+  cost, and flags() already answers without mapToSource). Removing them would mean native Qt
+  model and view classes for Détails, losing the Python drag, rename and filter code: not
+  worth ~0.1 s once per very large folder.
 - Each folder change costs ~20 ms for a screenful of rows (the first paint computes every cell).
 
 ### Tests
@@ -64,8 +68,8 @@ Everything in the README's feature list is implemented and in daily use. The hea
   Tests that wait for background work use a wait that sleeps between event-loop passes.
 
 ### Code health
-- `look.py` (~1,800 lines: palette, icons, stylesheet, thumbnails, delegates, smooth scrolling)
-  is now the largest module; `properties.py` (~1,200) comes next.
+- `properties.py` (~1,200 lines) and `app.py` (~1,000) are the largest modules; `look.py` is
+  split into five.
 
 ### Packaging
 - The AppImage has no QtPdf (not in the pip wheels): PDF pages are images, without text

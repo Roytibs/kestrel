@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLa
                                QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import look
-from .i18n import LANGUAGES, tr
+from .i18n import LANG, LANGUAGES, resolve_language, tr
 from .widgets import shortcut_text
 from .look import ui_icon
 
@@ -105,6 +105,16 @@ class _Page(QScrollArea):
 class OptionsDialog(QDialog):
     """Categories on the left, their settings on the right; changes apply immediately."""
 
+    def _language(self, value: str):
+        """Store the language; offer to restart when it differs from the one in use."""
+        self.win.settings.setValue("language", value)
+        self.restart_btn.setVisible(resolve_language(value) != LANG)
+
+    def _restart(self):
+        """Restart Kestrel in the chosen language, reopening the same tabs."""
+        self.close()
+        self.win.restart()
+
     def __init__(self, win: "MainWindow"):
         super().__init__(win)
         self.win = win
@@ -130,8 +140,10 @@ class OptionsDialog(QDialog):
         p.heading(tr("Langue"))
         lang = str(s.value("language", "auto") or "auto")
         p.choice([(key, name or tr("Automatique (langue du système)")) for key, name in LANGUAGES],
-                 lang if lang in dict(LANGUAGES) else "auto", lambda v: s.setValue("language", v))
+                 lang if lang in dict(LANGUAGES) else "auto", self._language)
         p.note(tr("Appliquée au prochain démarrage."))
+        self.restart_btn = p.button(tr("Redémarrer maintenant"), "refresh", self._restart)
+        self.restart_btn.setVisible(False)
         p.end()
         self._add(p, "general", tr("Général"), "folder")
 

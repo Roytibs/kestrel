@@ -406,6 +406,7 @@ CATALOG = {
     "Reconstruction de l'index…": 'Rebuilding the index…',
     "Reconstruire l'index": 'Rebuild index',
     "Reconstruire l'index « Aller à »": 'Rebuild the “Go to” index',
+    'Redémarrer maintenant': 'Restart now',
     "Remettre tous les raccourcis d'origine": 'Restore all the original shortcuts',
     'Rendu par la carte graphique (expérimental)': 'GPU rendering (experimental)',
     'Renommage : {error}': 'Rename: {error}',

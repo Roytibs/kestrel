@@ -79,7 +79,26 @@ radio(g, "English").setChecked(True); wait(50)
 check("langue anglaise enregistrée", QSettings("Kestrel", "Kestrel").value("language") == "en")
 radio(g, _tr("Automatique (langue du système)")).setChecked(True); wait(50)
 check("langue automatique enregistrée", QSettings("Kestrel", "Kestrel").value("language") == "auto")
+radio(g, "English").setChecked(True); wait(50)
+check("anglais choisi : bouton Redémarrer proposé", d.restart_btn.isVisibleTo(d))
+radio(g, "Français").setChecked(True); wait(50)
+check("français (langue en cours) : pas de bouton Redémarrer", not d.restart_btn.isVisibleTo(d))
 d.close(); wait(100)
+
+# relaunch command: works outside the dev launcher's environment (no PYTHONPATH, other folder)
+import subprocess as _sp
+cmd, env = K.MainWindow.launch_command()
+env.pop("QT_QPA_PLATFORM", None)
+out = _sp.run(cmd + ["--version"], env=env, cwd="/", capture_output=True, text=True, timeout=60)
+check(f"commande de relance : {out.stdout.strip() or out.stderr.strip()[-80:]}", out.returncode == 0 and "Kestrel" in out.stdout)
+# restart: the window closes (session saved) and Kestrel starts again with the right arguments
+launched = []
+w2 = K.MainWindow([os.path.join(tmp, "A")], no_session=True); w2.show(); wait(200)
+w2._launch = lambda args, keep_language=True: launched.append((args, keep_language)) or True
+w2.restart(); wait(100)
+check("redémarrage : fenêtre fermée", not w2.isVisible())
+check(f"redémarrage : relancée avec ses dossiers {launched}",
+      launched == [(["--no-session", os.path.join(tmp, "A")], False)])
 
 # ===== dialogs left open across a theme change, and a theme changed by another process
 from PySide6.QtCore import QEvent, Qt

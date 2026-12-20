@@ -4,6 +4,15 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## Unreleased
+- Changing the language in Options offers "Redémarrer maintenant" / "Restart now": Kestrel
+  restarts in the new language with the same tabs.
+- Fixed: "Open in new window" started nothing when Kestrel runs from its sources through
+  PYTHONPATH (the kestrel-dev launcher): the new process ignored PYTHONPATH. It now gets this
+  package's folder on its path.
+- Code: look.py split into palette.py, icons.py, thumbs.py, scrolling.py and delegates.py
+  (re-exported by look.py; no behaviour change).
+
 ## 1.5.24 — 2026-12-20
 
 - AppImage: PDF pages on every system. Qt's PDF image plugin needs libQt6Pdf, which the pip

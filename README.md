@@ -136,7 +136,12 @@ src/kestrel/        the application (Python package)
   transition.py     animated morph between view levels
   widgets.py        small shared widgets (window corners and controls, header bars…)
   dirmodel.py       folder model: background listing, sorting, watching, rename, drag and drop
-  look.py           theme palette, SVG icons, stylesheet, thumbnails, delegates, smooth scrolling
+  look.py           stylesheet and theme switch (re-exports the five modules below)
+  palette.py        dark and light palettes, the active one in T
+  icons.py          SVG icons: pictograms, places, file types, icon for a path
+  thumbs.py         thumbnails and folder statistics, in background threads
+  scrolling.py      smooth scrolling
+  delegates.py      item rendering for the views, sidebar and command lists
   core.py           UI-independent logic: utilities, file index, file operations, batch rename, install
   indexer.py        standalone indexer process for "Go to"
   inspector.py      inspector / preview panel

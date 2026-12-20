@@ -25,6 +25,11 @@ def _detect() -> str:
             choice = str(QSettings("Kestrel", "Kestrel").value("language", "auto") or "auto")
         except Exception:
             choice = "auto"
+    return resolve_language(choice)
+
+
+def resolve_language(choice: str) -> str:
+    """The language a setting value (auto, fr, en) stands for on this system."""
     if choice in ("fr", "en"):
         return choice
     try:

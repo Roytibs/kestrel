@@ -370,14 +370,46 @@ class MainWindow(FileMenuMixin, FileActionsMixin, QMainWindow):
         self.set_active_pane(self.active_pane)
         self.place_controls()
 
-    def open_in_window(self, path: str):
-        """Open path in a new Kestrel process without session restore."""
-        appimage = os.environ.get("APPIMAGE")
-        cmd = [appimage] if appimage and os.path.isfile(appimage) else [sys.executable, "-I", "-m", "kestrel"]
+    @staticmethod
+    def launch_command() -> tuple[list[str], dict]:
+        """Command and environment that start this same Kestrel: the AppImage file when running
+        from one, else this Python with this package first on its path (a dev checkout run
+        through PYTHONPATH, or an installed copy), without the current folder on sys.path."""
+        env = dict(os.environ)
+        appimage = env.get("APPIMAGE")
+        if appimage and os.path.isfile(appimage):
+            return [appimage], env
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        env["PYTHONPATH"] = os.pathsep.join([root] + [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p])
+        env.pop("PYTHONHOME", None)
+        flags = ["-P"] if sys.version_info >= (3, 11) else []
+        return [sys.executable, *flags, "-m", "kestrel"], env
+
+    def _launch(self, args: list[str], keep_language: bool = True) -> bool:
+        """Start another Kestrel process with args; False (and a message) if it cannot start.
+        Without keep_language, a language forced through KESTREL_LANG gives way to the setting."""
+        cmd, env = self.launch_command()
+        if not keep_language:
+            env.pop("KESTREL_LANG", None)
         try:
-            subprocess.Popen(cmd + ["--no-session", path], start_new_session=True)
+            subprocess.Popen(cmd + args, env=env, start_new_session=True, cwd=HOME)
+            return True
         except OSError as e:
             QMessageBox.warning(self, APP_NAME, str(e))
+            return False
+
+    def open_in_window(self, path: str):
+        """Open path in a new Kestrel process without session restore."""
+        self._launch(["--no-session", path])
+
+    def restart(self):
+        """Close this window (saving its session) and start Kestrel again: used to apply the
+        language. A window opened without session restore reopens its folders."""
+        args = []
+        if self.no_session:
+            args = ["--no-session"] + [v.current for v in self.panes[0].views()]
+        if self.close():
+            self._launch(args, keep_language=False)
 
     # ----- inspecteur
     def _place_inspector(self):
