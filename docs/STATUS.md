@@ -1,6 +1,6 @@
 # Project status — December 2026
 
-**Version 1.5.29** (see [CHANGELOG.md](../CHANGELOG.md)). Its author
+**Version 1.5.30** (see [CHANGELOG.md](../CHANGELOG.md)). Its author
 uses it daily from the sources, through a `kestrel-dev` launcher (`python3 -m kestrel` with
 `PYTHONPATH` pointing at `src/`), so every change is live at the next start. No AppImage is
 installed; `tools/build_appimage.sh` builds one when a release is wanted.
@@ -12,6 +12,7 @@ installed; `tools/build_appimage.sh` builds one when a release is wanted.
 - **1.5.16 → 1.5.20.** Developed locally with Claude Code and released as repacked AppImages:
   window chrome, tabs, icon, custom folder model (`DirModel`) for fast large folders.
 - **1.5.18.** Code published to Git for the first time, documented in English.
+- **1.5.30** (2026-12-21): faster start; the default file manager no longer needs the file chooser option on.
 - **1.5.29** (2026-12-20): Kestrel as the file chooser of other applications (option), many fixes from a bug hunt.
 - **1.5.28** (2026-12-20): offers to stop a file manager's background helper (dolphin --daemon) holding FileManager1.
 - **1.5.27** (2026-12-20): Kestrel can be the desktop's file manager (org.freedesktop.FileManager1: Firefox's "Show in folder").

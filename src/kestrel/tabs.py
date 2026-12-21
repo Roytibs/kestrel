@@ -106,6 +106,34 @@ class Pane(QWidget):
             w.installEventFilter(self)
         self._press = None
         self._synthetic = False
+        # tabs restored in a hidden pane, built on first use rather than at start
+        self._pending = None
+
+    def defer_tabs(self, tabs, current: int):
+        """Restore tabs later: [(path, history or None, locked)], and the current index.
+        A hidden second pane costs nothing at start; any use of its tabs builds them."""
+        self._pending = (list(tabs), current)
+
+    def _build_pending(self):
+        """Build the deferred tabs, once."""
+        if self._pending is None:
+            return
+        tabs, current = self._pending
+        self._pending = None
+        for path, history, locked in tabs:
+            v = self.new_tab(path, focus=False, history=history)
+            if locked:
+                v.set_locked(True)
+        self.setCurrentIndex(min(current, self.count() - 1))
+
+    def tab_states(self):
+        """[(path, locked, history, hpos)] per tab and the current index, for the session,
+        without building deferred tabs."""
+        if self._pending is not None:
+            tabs, current = self._pending
+            return [(p, locked, list(h[0]) if h else [], h[1] if h else -1)
+                    for p, h, locked in tabs], current
+        return [(v.current, v.locked, v.history, v.hpos) for v in self.views()], self.currentIndex()
 
     def _relayout(self):
         """Force the header layout to recompute the tab bar size."""
@@ -114,43 +142,52 @@ class Pane(QWidget):
         self.header.layout().activate()
 
     def showEvent(self, ev):
-        """Relayout the header once shown."""
+        """Build deferred tabs and relayout the header once shown."""
+        self._build_pending()
         super().showEvent(ev)
         QTimer.singleShot(0, self._relayout)
 
     # API de type QTabWidget
     def count(self):
         """Return the number of tabs."""
+        self._build_pending()
         return self.bar.count()
 
     def widget(self, i) -> FolderView:
         """Return the FolderView of tab i."""
+        self._build_pending()
         return self.stack.widget(i)
 
     def current_view(self) -> FolderView | None:
         """Return the current tab's FolderView."""
+        self._build_pending()
         return self.stack.currentWidget()
 
     currentWidget = current_view
 
     def currentIndex(self):
         """Return the current tab index."""
+        self._build_pending()
         return self.bar.currentIndex()
 
     def setCurrentIndex(self, i):
         """Make tab i current."""
+        self._build_pending()
         self.bar.setCurrentIndex(i)
 
     def indexOf(self, w):
         """Return the tab index of a FolderView."""
+        self._build_pending()
         return self.stack.indexOf(w)
 
     def tabBar(self):
         """Return the tab bar."""
+        self._build_pending()
         return self.bar
 
     def views(self) -> list[FolderView]:
         """Return all FolderViews, in tab order."""
+        self._build_pending()
         return [self.stack.widget(i) for i in range(self.stack.count())]
 
     def set_active(self, on: bool):
@@ -183,6 +220,7 @@ class Pane(QWidget):
         """Open a new tab on path, optionally restoring its history, and wire its signals.
         A missing or unreadable folder gives way to its nearest readable parent: a tab on no
         folder would make New folder, Paste… act on the process's working directory."""
+        self._build_pending()   # deferred tabs first, in their order
         path = readable_folder(path)
         v = FolderView(path, self.win.settings)
         if history:

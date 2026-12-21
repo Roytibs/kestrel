@@ -2,11 +2,12 @@
 
 PDF pages come from QtPdf when it is installed (the distribution's PySide6 has it), else from
 Qt's PDF image plugin, which PySide6-Essentials has: the pip wheels have no QtPdf module. The
-audio player needs QtMultimedia (PySide6-Addons with pip). When a module is missing,
-``PdfPreview`` / ``AudioPreview`` is None and the inspector falls back to its plain previews.
+audio player needs QtMultimedia (PySide6-Addons with pip): without it ``AudioPreview()`` is
+None and the inspector falls back to its plain previews. Both modules load on first use.
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import re
 
@@ -170,18 +171,25 @@ class CodeHighlighter(QSyntaxHighlighter):
 # --------------------------------------------------------------------------
 # PDF
 # --------------------------------------------------------------------------
-try:
-    from PySide6.QtPdf import QPdfDocument
-    from PySide6.QtPdfWidgets import QPdfView
-except ImportError:   # PySide6-Essentials (AppImage): no PDF preview
-    QPdfDocument = QPdfView = None
+# QtPdf and QtMultimedia are imported on first use, not at start (~10 ms and ~40 Qt enums)
+
+
+def available(module: str) -> bool:
+    """Whether a PySide6 module is installed, without importing it."""
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
 
 
 class _PdfPreview(QWidget):
     """Scrollable PDF pages, fitted to the panel width, with the page count."""
 
     def __init__(self):
+        from PySide6.QtPdf import QPdfDocument   # ImportError: see PdfPreview()
+        from PySide6.QtPdfWidgets import QPdfView
         super().__init__()
+        self.Error = QPdfDocument.Error
         self.doc = QPdfDocument(self)
         self.view = QPdfView()
         self.view.setDocument(self.doc)
@@ -200,7 +208,7 @@ class _PdfPreview(QWidget):
     def load(self, path: str) -> bool:
         """Open path; False if it is not a readable PDF (encrypted, damaged…)."""
         self.doc.close()
-        if self.doc.load(path) != QPdfDocument.Error.None_ or self.doc.pageCount() == 0:
+        if self.doc.load(path) != self.Error.None_ or self.doc.pageCount() == 0:
             return False
         self._page(0)
         self.view.pageNavigator().jump(0, self.view.pageNavigator().currentLocation())
@@ -335,17 +343,17 @@ class _PdfPagesPreview(QWidget):
 
 # without QtPdf, the image plugin; its load() fails, and the inspector falls back to the plain
 # preview, if that plugin is missing too
-PdfPreview = _PdfPreview if QPdfDocument is not None else _PdfPagesPreview
+def PdfPreview():
+    """QtPdf's preview when that module loads (PySide6-Essentials has none), else the pages
+    read through the image plugin."""
+    try:
+        return _PdfPreview()
+    except ImportError:
+        return _PdfPagesPreview()
 
 # --------------------------------------------------------------------------
 # Audio
 # --------------------------------------------------------------------------
-try:
-    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
-except ImportError:   # PySide6-Essentials (AppImage): no audio player
-    QMediaPlayer = None
-
-
 def _clock(ms: int) -> str:
     s = max(0, ms) // 1000
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
@@ -356,7 +364,9 @@ class _AudioPreview(QWidget):
     until the button is pressed; changing selection stops it."""
 
     def __init__(self):
+        from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer   # ImportError: see AudioPreview()
         super().__init__()
+        self.Playing = QMediaPlayer.PlaybackState.PlayingState
         self.player = QMediaPlayer(self)
         self.output = QAudioOutput(self)
         self.output.setVolume(0.8)
@@ -394,7 +404,7 @@ class _AudioPreview(QWidget):
         self.seek.setValue(0)
 
     def toggle(self):
-        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+        if self.player.playbackState() == self.Playing:
             self.player.pause()
         else:
             self.player.play()
@@ -405,7 +415,7 @@ class _AudioPreview(QWidget):
         self.player.setSource(QUrl())
 
     def playing(self) -> bool:
-        return self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        return self.player.playbackState() == self.Playing
 
     def _sync(self):
         self.play.setIcon(ui_icon("pause" if self.playing() else "play"))
@@ -420,4 +430,9 @@ class _AudioPreview(QWidget):
         self.time.setText(f"{_clock(p)} / {_clock(self.player.duration())}")
 
 
-AudioPreview = _AudioPreview if QMediaPlayer is not None else None
+def AudioPreview():
+    """The audio player, or None without QtMultimedia (PySide6-Essentials)."""
+    try:
+        return _AudioPreview()
+    except ImportError:
+        return None

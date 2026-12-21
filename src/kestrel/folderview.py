@@ -18,11 +18,16 @@ from .dirmodel import DirModel
 from .folderproxy import FolderProxy
 from .foldersearch import FolderSearchMixin
 from .views import LINE_ROLE, FastTree, ResultNameDelegate, ViewLevelPopup, _SearchBridge
-from .properties import open_files
 from .look import T, GridDelegate, ListDelegate, NameDelegate, icon_for, services, smooth, ui_icon
 from .pathbar import PathBar
 from .transition import ViewTransition
 from .widgets import FillColumn, SepHeader, _system_open, tool_button, vsep
+
+
+def open_files(paths, fallback=None):
+    """Open files with their default applications (properties.py loads on first use)."""
+    from .properties import open_files as _open
+    _open(paths, fallback)
 
 
 class FolderView(FolderSearchMixin, QWidget):

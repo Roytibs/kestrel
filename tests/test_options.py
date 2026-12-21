@@ -257,6 +257,45 @@ S0.setValue("tabs0", [tmp]); S0.sync()
 OTHER = os.path.join(tmp, "autre-appli"); os.makedirs(OTHER, exist_ok=True)
 w9 = K.MainWindow([OTHER]); w9.show(); wait(200); w9.close(); S0.sync()
 check("dossier ouvert par une autre application : onglets enregistrés gardés", S0.value("tabs0", [], list) == [tmp])
+# the hidden second pane: its tabs are built on first use, and saved unchanged meanwhile
+import json as _json
+PA, PB = os.path.join(tmp, "pa"), os.path.join(tmp, "pb")
+os.makedirs(PA, exist_ok=True); os.makedirs(PB, exist_ok=True)
+S0.setValue("tabs1", [PA, PB]); S0.setValue("cur1", 1); S0.setValue("split", False)
+S0.setValue("tabState1", _json.dumps([{"locked": False, "history": [PB, PA], "hpos": 1},
+                                      {"locked": True, "history": [PB], "hpos": 0}]))
+S0.setValue("tabState0", _json.dumps([{}])); S0.sync()
+w10 = K.MainWindow([]); w10.show(); wait(200)
+check("second panneau masqué : aucun onglet construit au démarrage", w10.panes[1].stack.count() == 0)
+w10.close(); S0.sync()
+check("second panneau jamais ouvert : onglets, verrou, historique et onglet courant gardés",
+      S0.value("tabs1", [], list) == [PA, PB] and S0.value("cur1", 0, int) == 1
+      and [t.get("locked") for t in _json.loads(S0.value("tabState1", "[]", str))] == [False, True]
+      and _json.loads(S0.value("tabState1", "[]", str))[0]["history"] == [PB, PA])
+w11 = K.MainWindow([]); w11.show(); wait(200)
+w11.toggle_split(True); wait(200)
+p1 = w11.panes[1]
+check("second panneau ouvert : onglets restaurés à la demande",
+      [v.current for v in p1.views()] == [PA, PB] and p1.currentIndex() == 1
+      and p1.widget(1).locked and p1.widget(0).history == [PB, PA] and p1.widget(0).hpos == 1)
+w11.close()
+# the desktop roles at start: each option on its own (1.5.29 registered the file manager
+# service only when the file chooser option was on too)
+class _Settings(dict):
+    def value(self, key, default=None, typ=None):
+        return self.get(key, default)
+_calls = []
+_saved = (K.fm1.register, K.fm1.write_service_file, K.fm1.background_owner, K.portal.resume, K.portal.restart_portal)
+K.fm1.register = lambda cb: _calls.append("fm1") or True
+K.fm1.write_service_file = lambda *a: None
+K.fm1.background_owner = lambda: None
+K.portal.resume = lambda *a: _calls.append("portal") or True
+K.portal.restart_portal = lambda: None
+for fm, fc, want in ((True, False, ["fm1"]), (False, True, ["portal"]), (True, True, ["fm1", "portal"]), (False, False, [])):
+    _calls.clear()
+    K.desktop_roles(K.QApplication.instance(), w, _Settings({K.fm1.SETTING: fm, K.portal.SETTING: fc}))
+    check(f"démarrage, explorateur par défaut {fm} / sélecteur {fc} : {_calls}", _calls == want)
+(K.fm1.register, K.fm1.write_service_file, K.fm1.background_owner, K.portal.resume, K.portal.restart_portal) = _saved
 # file: URIs in their three forms, another machine's refused
 from kestrel.fm1 import to_path as _tp
 check("adresses file:", [_tp("file:///a%20b"), _tp("file://localhost/a%20b"), _tp("file:/a%20b"),

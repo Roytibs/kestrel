@@ -257,8 +257,8 @@ class Inspector(QFrame):
 
     @property
     def pdf(self):
-        """The PDF preview, created on first use (None without QtPdf)."""
-        if self._pdf is None and PdfPreview is not None:
+        """The PDF preview, created on first use."""
+        if self._pdf is None:
             self._pdf = PdfPreview()
             self.stack.addWidget(self._pdf)
         return self._pdf
@@ -266,10 +266,11 @@ class Inspector(QFrame):
     @property
     def audio(self):
         """The audio player, created on first use (None without QtMultimedia)."""
-        if self._audio is None and AudioPreview is not None:
-            self._audio = AudioPreview()
-            self.stack.addWidget(self._audio)
-        return self._audio
+        if self._audio is None:
+            self._audio = AudioPreview() or False   # False: QtMultimedia missing, don't retry
+            if self._audio:
+                self.stack.addWidget(self._audio)
+        return self._audio or None
 
     def _thumb_ready(self, path):
         """Re-render when the awaited video thumbnail becomes available."""
@@ -417,7 +418,7 @@ class Inspector(QFrame):
             self.big.setPixmap(icon_for(path, False).pixmap(112, 112))
             self.stack.setCurrentWidget(self.big)
             return
-        if PdfPreview is not None and mt.name() == "application/pdf" and self.pdf.load(path):
+        if mt.name() == "application/pdf" and self.pdf.load(path):
             rows.insert(3, (tr("Pages"), str(self.pdf.pages())))
             self._set_rows(rows)
             self._image_tools(False)
@@ -441,7 +442,7 @@ class Inspector(QFrame):
                 self._image_tools(True)
                 return
         self._image_tools(False)
-        if AudioPreview is not None and mt.name().startswith("audio/"):
+        if mt.name().startswith("audio/") and self.audio is not None:
             self._set_rows(rows)
             self.audio.load(path, icon_for(path, False).pixmap(96, 96))
             self.stack.setCurrentWidget(self.audio)

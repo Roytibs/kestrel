@@ -161,20 +161,23 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
             return sum(1 for t in saved[:cur] if os.path.isdir(t))
         if no_session:
             tabs1 = tabs0[:1]
+        split = self.settings.value("split", False, bool) and not no_session
         for pane, tabs, key in ((self.panes[0], tabs0, "tabState0"), (self.panes[1], tabs1, "tabState1")):
             kept = states[key] if [t for t, _ in states[key]] == tabs else [(t, {}) for t in tabs]
+            restore = []
             for t, st in kept:
                 hist = [h for h in st.get("history", []) if isinstance(h, str)]
                 hpos = st.get("hpos", -1)
                 ok = hist and isinstance(hpos, int) and 0 <= hpos < len(hist) and hist[hpos] == t
-                v = pane.new_tab(t, focus=False, history=(hist, hpos) if ok else None)
-                if st.get("locked") is True:
-                    v.set_locked(True)
-        self.panes[0].setCurrentIndex(len(tabs0) - 1 if start_paths else
-                                      min(kept_index(saved0, "cur0"), len(tabs0) - 1))
-        self.panes[1].setCurrentIndex(min(kept_index(saved1, "cur1"), len(tabs1) - 1))
-        self.panes[1].setVisible(self.settings.value("split", False, bool) and not no_session)
-        self.acts["split"].setChecked(self.panes[1].isVisible())
+                restore.append((t, (hist, hpos) if ok else None, st.get("locked") is True))
+            current = (len(tabs) - 1 if start_paths and pane is self.panes[0] else
+                       min(kept_index(saved0 if pane is self.panes[0] else saved1,
+                                      "cur0" if pane is self.panes[0] else "cur1"), len(tabs) - 1))
+            pane.defer_tabs(restore, current)
+            if pane is self.panes[0] or split:
+                pane._build_pending()   # the hidden second pane: built when first used
+        self.panes[1].setVisible(split)
+        self.acts["split"].setChecked(split)
         self.preview.setVisible(self.settings.value("preview", False, bool))
         self.acts["preview"].setChecked(self.preview.isVisible())
         side = self.settings.value("sidebar", True, bool)
@@ -916,14 +919,13 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
 
     def _save_tabs(self, s):
         """Save the tabs of both panes, with each one's lock and history, for the next start."""
-        s.setValue("tabs0", [v.current for v in self.panes[0].views()])
         for i in (0, 1):
+            tabs, current = self.panes[i].tab_states()   # a pane never shown stays unbuilt
+            s.setValue(f"tabs{i}", [path for path, _, _, _ in tabs])
             s.setValue(f"tabState{i}", json.dumps([
-                {"locked": v.locked, "history": v.history[-50:],
-                 "hpos": v.hpos - max(0, len(v.history) - 50)} for v in self.panes[i].views()]))
-        s.setValue("tabs1", [v.current for v in self.panes[1].views()])
-        s.setValue("cur0", self.panes[0].currentIndex())
-        s.setValue("cur1", self.panes[1].currentIndex())
+                {"locked": locked, "history": history[-50:], "hpos": hpos - max(0, len(history) - 50)}
+                for _, locked, history, hpos in tabs]))
+            s.setValue(f"cur{i}", current)
         s.setValue("split", self.panes[1].isVisible())
 
 
@@ -1036,19 +1038,27 @@ def main():
         w.show()
         if files:
             w.show_paths(files)
+    desktop_roles(app, w, settings, dbus_started)
+    sys.exit(app.exec())
+
+
+def desktop_roles(app, w, settings, dbus_started=False):
+    """Take up the desktop roles turned on in Options → Système: the file manager service
+    (Firefox's "Show in folder") and the file chooser of other applications."""
     if dbus_started or settings.value(fm1.SETTING, False, bool):
         if settings.value(fm1.SETTING, False, bool):
             cmd, env = MainWindow.launch_command()
             fm1.write_service_file(cmd, env)   # an updated AppImage has another file name
-    if settings.value(portal.SETTING, False, bool) and portal.resume(*MainWindow.launch_command()):
-        portal.restart_portal()
         owns = fm1.register(w.handle_fm1)
         if not owns and not dbus_started and fm1.background_owner():
             QTimer.singleShot(800, w.take_over_fm1)
         if dbus_started:
             # nothing to do if another Kestrel got the name, or if no request comes
             QTimer.singleShot(0 if not owns else 20000, lambda: w.isVisible() or app.quit())
-    sys.exit(app.exec())
+    # independent of the file manager role (1.5.29 only registered FileManager1 when both
+    # were on)
+    if settings.value(portal.SETTING, False, bool) and portal.resume(*MainWindow.launch_command()):
+        portal.restart_portal()
 
 
 if __name__ == "__main__":

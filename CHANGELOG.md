@@ -4,6 +4,16 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## 1.5.30 — 2026-12-21
+### Fixed
+- **Default file manager** (1.5.29): Kestrel took the desktop's file manager service
+  (Firefox's "Show in folder") at start only when the file chooser option was on too.
+
+### Improved
+- **Faster start** (about 50 ms with the AppImage): with the split view closed, the second
+  pane's tabs are built when it first opens instead of at start; the PDF and audio previews
+  (QtPdf, QtMultimedia and QtNetwork) and the Properties window load on first use.
+
 ## 1.5.29 — 2026-12-20
 ### Improved
 - **File chooser for other applications** (Options → Système, off by default): "Open…" and

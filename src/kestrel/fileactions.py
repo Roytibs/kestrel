@@ -14,7 +14,6 @@ from .core import (APP_NAME, HOME, BatchRenameDialog, clean_env, FileOpWorker, O
                    open_terminal, trash_info, unique_dest)
 from .i18n import tr, tr_n
 from .opdialog import FileOpDialog
-from .properties import AppChooser, PropertiesDialog, set_default_app
 from . import archive, devices
 from .look import services
 
@@ -481,6 +480,7 @@ class FileActionsMixin:
             return
         mt = QMimeDatabase().mimeTypeForFile(paths[0])
         label = os.path.basename(paths[0]) if len(paths) == 1 else tr("{n} éléments", n=len(paths))
+        from .properties import AppChooser, set_default_app
         dlg = AppChooser(self, mt.name(), mt.comment(), label, open_mode=True)
         if dlg.exec() == QDialog.Accepted and dlg.chosen():
             app = dlg.chosen()
@@ -498,4 +498,5 @@ class FileActionsMixin:
         """Show the properties dialog for the selection or the folder."""
         v = self.view()
         paths = v.selected_paths() or ([v.current_path()] if v.current_path() else [v.current])
+        from .properties import PropertiesDialog
         PropertiesDialog(self, paths).show()

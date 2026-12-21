@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QLineEdit, QMe
 from .core import HOME, fuzzy_score, human_size, natural_key, open_terminal, pretty_path
 from . import look
 from .i18n import tr
-from .properties import PropertiesDialog
 from . import devices
 from .look import T, SidebarDelegate, color_icon, icon_for, smooth, ui_icon
 from .widgets import tool_button
@@ -22,9 +21,16 @@ if TYPE_CHECKING:
     from .app import MainWindow
 
 
+def properties_dialog(win, path):
+    """The Properties window of path (properties.py loads on first use, not at start)."""
+    from .properties import PropertiesDialog
+    PropertiesDialog(win, [path]).show()
+
+
 # --------------------------------------------------------------------------
 # Barre latérale
 # --------------------------------------------------------------------------
+
 class Sidebar(QWidget):
     """Left sidebar: Recents, Bookmarks, Storage (drives with mount/eject/format) and Places,
     with a filter field; also acts as a title-bar drag area."""
@@ -341,7 +347,7 @@ class Sidebar(QWidget):
                     m.addAction(ui_icon("bookmark"), tr("Retirer des favoris"), lambda: w.toggle_bookmark(p))
                 else:
                     m.addAction(ui_icon("bookmark"), tr("Ajouter aux favoris"), lambda: w.toggle_bookmark(p))
-                m.addAction(ui_icon("info"), tr("Propriétés"), lambda: PropertiesDialog(w, [p]).show())
+                m.addAction(ui_icon("info"), tr("Propriétés"), lambda: properties_dialog(w, p))
             if dev is not None and not dev.system:
                 m.addSeparator()
                 hidden = list(w.settings.value("hiddenDrives", [], list) or [])

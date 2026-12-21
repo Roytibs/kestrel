@@ -64,7 +64,7 @@ check("code : texte coloré", insp.stack.currentWidget() is insp.text and insp._
 v.navigate(D); wait(300)
 from PySide6.QtGui import QImageReader
 # PDF pages through QtPdf, else through Qt's PDF image plugin (which may fail to load)
-if __import__("kestrel.previews", fromlist=["x"]).QPdfDocument is not None \
+if __import__("kestrel.previews", fromlist=["x"]).available("PySide6.QtPdf") \
         or b"pdf" in QImageReader.supportedImageFormats():
     v.select_names(["rapport.pdf"]); wait(500)
     check("PDF : pages affichées", insp.stack.currentWidget() is insp.pdf and insp.pdf.pages() == 3)
@@ -92,7 +92,7 @@ wav = os.path.join(D, "bip.wav")
 with wave.open(wav, "wb") as wf:
     wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(8000)
     wf.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(i / 8))) for i in range(16000)))
-if __import__("kestrel.previews", fromlist=["x"]).AudioPreview is not None:
+if __import__("kestrel.previews", fromlist=["x"]).available("PySide6.QtMultimedia"):
     v.navigate(D); wait(300)
     v.select_names(["bip.wav"])
     for _ in range(100):
