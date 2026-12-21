@@ -29,6 +29,28 @@ else
     python3 -m venv "$WORK/venv"
     "$WORK/venv/bin/pip" install -q python-appimage
     PA="$WORK/venv/bin/python-appimage"
+    if [ -n "${GITHUB_TOKEN:-}" ]; then
+        # python-appimage asks api.github.com for its base images without authentication:
+        # CI machines share their addresses and hit the anonymous rate limit. With a token
+        # (the workflow passes its own), its requests to the API carry it.
+        SITE=$("$WORK/venv/bin/python" -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
+        cat > "$SITE/sitecustomize.py" <<'PYEOF'
+import os
+import urllib.request
+
+
+class _GitHubToken(urllib.request.BaseHandler):
+    def http_request(self, req):
+        if req.host == "api.github.com" and not req.has_header("Authorization"):
+            req.add_unredirected_header("Authorization", "Bearer " + os.environ["GITHUB_TOKEN"])
+        return req
+
+    https_request = http_request
+
+
+urllib.request.install_opener(urllib.request.build_opener(_GitHubToken()))
+PYEOF
+    fi
 fi
 
 cp -r "$ROOT/recipe" "$WORK/recipe"

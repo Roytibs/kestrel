@@ -30,6 +30,7 @@ jobs:
       - name: Build the AppImage
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"   # no FUSE on the runners
+          GITHUB_TOKEN: ${{ github.token }}   # python-appimage's API requests: not rate-limited
         run: tools/build_appimage.sh dist
 
       - name: Test suites with the AppImage's Python
