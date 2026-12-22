@@ -1,9 +1,9 @@
 # Project status — December 2026
 
-**Version 1.5.30** (see [CHANGELOG.md](../CHANGELOG.md)). Its author
-uses it daily from the sources, through a `kestrel-dev` launcher (`python3 -m kestrel` with
-`PYTHONPATH` pointing at `src/`), so every change is live at the next start. No AppImage is
-installed; `tools/build_appimage.sh` builds one when a release is wanted.
+**Version 1.5.31** (see [CHANGELOG.md](../CHANGELOG.md)). Its author uses the released
+AppImage daily (installed in `~/.local/bin` with its menu entry); changes are tried from the
+sources (`PYTHONPATH=src python3 -m kestrel`) or from an AppImage built with
+`tools/build_appimage.sh`.
 
 ## History
 
@@ -12,6 +12,7 @@ installed; `tools/build_appimage.sh` builds one when a release is wanted.
 - **1.5.16 → 1.5.20.** Developed locally with Claude Code and released as repacked AppImages:
   window chrome, tabs, icon, custom folder model (`DirModel`) for fast large folders.
 - **1.5.18.** Code published to Git for the first time, documented in English.
+- **1.5.31** (2026-12-22): the desktop's choice of file manager decides Kestrel's roles (file chooser included, no switch); ~125 ms faster AppImage start, 74 MB AppImage; uninstall by another tool handled.
 - **1.5.30** (2026-12-21): faster start; the default file manager no longer needs the file chooser option on.
 - **1.5.29** (2026-12-20): Kestrel as the file chooser of other applications (option), many fixes from a bug hunt.
 - **1.5.28** (2026-12-20): offers to stop a file manager's background helper (dolphin --daemon) holding FileManager1.
@@ -60,8 +61,11 @@ Kestrel can be the desktop's file manager (Options → System): folders and othe
 applications' "Show in folder" requests (Firefox's downloads) open in Kestrel. Checked with
 Firefox on KDE Plasma (Wayland) in December 2026.
 
-Kestrel can also be the file chooser of other applications (Options → System): "Open…" and
-"Save as…" of the applications using the desktop portal. Checked end to end against the real
+Being the default file manager also makes Kestrel the file chooser of other applications:
+"Open…" and "Save as…" of the applications using the desktop portal. Since 1.5.31 the desktop's
+own choice of file manager decides (no switch in Kestrel), applied by a systemd user watch
+(roles.py) even when Kestrel is not running.
+Checked end to end against the real
 xdg-desktop-portal 1.22 on an isolated bus (open, save, folder, cancel, close, activation from
 sources and from the AppImage, restart after idle, hand-back when the AppImage is gone); not
 yet seen on a real Wayland screen.
@@ -101,6 +105,11 @@ yet seen on a real Wayland screen.
 - The AppImage bundles Qt's PDF library (since 1.5.24) for the PDF image plugin, but not the
   QtPdf Python module (not in the pip wheels): PDF pages are images, without text selection
   (see [BUILDING.md](BUILDING.md)).
+- Start-up from the AppImage: the first launch of a new AppImage reads Qt through the
+  AppImage's FUSE mount (~365 ms to the first paint); from the next launch on, Qt and the
+  Python files come from the copy in `~/.cache/Kestrel/qt` (~265 ms, ~95 MB on disk). From
+  the sources, ~205 ms. Measured cold in December 2026, offscreen: Qt itself loads in ~65 ms,
+  the window is built in ~75 ms, a quarter of it Qt's style sheet.
 
 ## Ideas
 

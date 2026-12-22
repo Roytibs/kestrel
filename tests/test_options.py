@@ -2,6 +2,7 @@
 code as its action. Run: QT_QPA_PLATFORM=offscreen python3 tests/test_options.py"""
 import os, sys, tempfile, time
 os.environ.setdefault("KESTREL_LANG", "fr")   # the checks read French texts
+os.environ["KESTREL_NO_PORTAL_RESTART"] = "1"   # runs in the user's session: leave its portal alone
 tmp = tempfile.mkdtemp()
 os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache", KESTREL_INDEX_ROOTS=tmp,
                   XDG_DATA_HOME=tmp + "/share", KESTREL_FM1_SERVICE=f"org.kestrel.Test.FM{os.getpid()}")
@@ -279,23 +280,141 @@ check("second panneau ouvert : onglets restaurés à la demande",
       [v.current for v in p1.views()] == [PA, PB] and p1.currentIndex() == 1
       and p1.widget(1).locked and p1.widget(0).history == [PB, PA] and p1.widget(0).hpos == 1)
 w11.close()
-# the desktop roles at start: each option on its own (1.5.29 registered the file manager
-# service only when the file chooser option was on too)
+# the inspector: built only when first shown, placed as set, its state saved
+S0.setValue("preview", False); S0.setValue("inspectorPos", "right"); S0.sync()
+w12 = K.MainWindow([]); w12.resize(1200, 700); w12.show(); wait(200)
+check("aperçu masqué : panneau non construit au démarrage", w12._preview is None and not w12.preview_shown())
+w12.toggle_preview(True); wait(200)
+sizes = w12.main_split.sizes()
+check(f"aperçu affiché à la demande, à droite ({sizes})",
+      w12.preview_shown() and w12.preview.parent() is w12.main_split and len(sizes) == 3 and sizes[2] > 100)
+w12.close(); S0.sync()
+check("aperçu : état enregistré", S0.value("preview", False, bool) is True)
+S0.setValue("inspectorPos", "bottom"); S0.sync()
+w13 = K.MainWindow([]); w13.show(); wait(200)
+check("aperçu enregistré : construit au démarrage, en bas",
+      w13.preview_shown() and w13.preview.parent() is w13.center_split)
+w13.toggle_preview(False); w13.close(); S0.setValue("inspectorPos", "right"); S0.sync()
+# the Qt copy outside the AppImage (qtcache): filled once, every mismatch means a normal start
+from kestrel import qtcache as _qc
+QA = os.path.join(tmp, "qtc"); QS = os.path.join(QA, ".mount_x", "site")
+for rel in ("PySide6/Qt/lib/libQt6Core.so.6", "PySide6/Qt/lib/libicudata.so.73", "shiboken6/libshiboken6.abi3.so.6.12",
+            "PySide6/libpyside6.abi3.so.6.12", *_qc.MODULES.values()):
+    os.makedirs(os.path.dirname(os.path.join(QS, rel)), exist_ok=True)
+    open(os.path.join(QS, rel), "w").write("fake " + rel)
+open(os.path.join(QA, "K.AppImage"), "w").write("appimage")
+os.environ["APPIMAGE"] = os.path.join(QA, "K.AppImage")
+_qsite = _qc.appimage_site; _qc.appimage_site = lambda: QS
+root = _qc.cache_root(); os.makedirs(os.path.join(root, "old-appimage"), exist_ok=True)
+check("cache Qt : rempli", _qc.fill() and os.path.isfile(os.path.join(root, _qc.cache_key(), _qc.MANIFEST)))
+folder = os.path.join(root, _qc.cache_key())
+check("cache Qt : copies, Kestrel et modules standard chargés inclus, ancien cache retiré",
+      os.path.isfile(os.path.join(folder, "libQt6Core.so.6")) and os.path.isfile(os.path.join(folder, "QtCore.abi3.so"))
+      and os.path.isfile(os.path.join(folder, "python", "kestrel", "app.py"))
+      and os.path.isdir(os.path.join(folder, "python", "stdlib", "json"))
+      and not os.path.exists(os.path.join(root, "old-appimage")))
+check("cache Qt : Qt déjà chargé, pas de préchargement", _qc.preload() is None)
+import subprocess as _sp2
+def _preload_result():
+    """preload() in a fresh Python without PySide6, on the fake AppImage tree."""
+    out = _sp2.run([sys.executable, "-I", "-c", "import importlib.util, sys; sys.modules['kestrel'] = type(sys)('kestrel'); "
+                    "sys.modules['kestrel'].__path__ = [" + repr(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "kestrel")) + "]; "
+                    "from kestrel import qtcache as q; q.appimage_site = lambda: " + repr(QS) + "; print('R', q.preload())"],
+                   capture_output=True, text=True, env=dict(os.environ))
+    return out.stdout.strip() + out.stderr.strip()[-200:]
+check(f"cache Qt : bibliothèque illisible, démarrage normal ({_preload_result()})", _preload_result() == "R None")
+open(os.path.join(QS, "PySide6/Qt/lib/libQt6Core.so.6"), "w").write("another build")
+check("cache Qt : AppImage différente, cache ignoré", _preload_result() == "R None")
+os.utime(os.environ["APPIMAGE"], (1, 1))
+check("cache Qt : nouvelle AppImage, nouvelle clé", _qc.cache_key() != os.path.basename(folder))
+_qc.appimage_site = _qsite; del os.environ["APPIMAGE"]
+check("cache Qt : hors d'une AppImage montée, inactif", _qc.appimage_site() is None and _qc.preload() is None)
+# the desktop roles follow the file manager chosen in the desktop's settings (roles.py): no
+# switch in Kestrel; FileManager1 and the file chooser go together
+from kestrel import roles as _roles
 class _Settings(dict):
     def value(self, key, default=None, typ=None):
         return self.get(key, default)
-_calls = []
-_saved = (K.fm1.register, K.fm1.write_service_file, K.fm1.background_owner, K.portal.resume, K.portal.restart_portal)
+    def setValue(self, key, value):
+        self[key] = value
+_calls, _pstate, _choice = [], {"on": False}, {"v": "", "did": "kestrel.desktop"}
+_saved = (K.fm1.register, K.fm1.unregister, K.fm1.write_service_file, K.fm1.drop_stale_service, K.fm1.background_owner,
+          K.fm1.folder_choice, K.fm1.desktop_id, K.portal.resume, K.portal.enabled, K.portal.set_enabled,
+          K.portal.restart_portal, K.portal.restart_portal_later, _roles.ensure_watch)
 K.fm1.register = lambda cb: _calls.append("fm1") or True
-K.fm1.write_service_file = lambda *a: None
+K.fm1.unregister = lambda: _calls.append("fm1-off")
+K.fm1.write_service_file = lambda *a: _calls.append("fm1-file")
+K.fm1.drop_stale_service = lambda: _calls.append("fm1-file-off")
 K.fm1.background_owner = lambda: None
-K.portal.resume = lambda *a: _calls.append("portal") or True
-K.portal.restart_portal = lambda: None
-for fm, fc, want in ((True, False, ["fm1"]), (False, True, ["portal"]), (True, True, ["fm1", "portal"]), (False, False, [])):
-    _calls.clear()
-    K.desktop_roles(K.QApplication.instance(), w, _Settings({K.fm1.SETTING: fm, K.portal.SETTING: fc}))
-    check(f"démarrage, explorateur par défaut {fm} / sélecteur {fc} : {_calls}", _calls == want)
-(K.fm1.register, K.fm1.write_service_file, K.fm1.background_owner, K.portal.resume, K.portal.restart_portal) = _saved
+K.fm1.folder_choice = lambda: _choice["v"]
+K.fm1.desktop_id = lambda: _choice["did"]
+K.portal.resume = lambda *a: False
+K.portal.enabled = lambda: _pstate["on"]
+def _pset(on, *a):
+    changed = _pstate["on"] != on; _pstate["on"] = on; _calls.append(f"portal:{on}"); return changed
+K.portal.set_enabled = _pset
+K.portal.restart_portal = lambda: _calls.append("restart")
+K.portal.restart_portal_later = lambda: _calls.append("restart-later")
+_roles.ensure_watch = lambda *a: _calls.append("watch")
+_app = K.QApplication.instance()
+# at start: (desktop's choice, old setting, portal on) -> roles taken
+for choice, old, portal_on, want in (("kestrel", False, False, True), ("kestrel", True, True, True),
+                                     ("other", True, True, False), ("", True, True, True), ("", False, False, False)):
+    _calls.clear(); _pstate["on"] = portal_on; _choice["v"] = choice
+    st = _Settings({K.fm1.SETTING: old, K.portal.SETTING: portal_on})
+    K.desktop_roles(_app, w, st)
+    _app._roles_watch.stop()
+    import time as _t; _t.sleep(0.05)
+    check(f"démarrage, choix du bureau {choice or 'aucun'!r} (avant : {old}) -> {want} : {_calls}",
+          st[K.fm1.SETTING] is want and st[K.portal.SETTING] is want and _pstate["on"] is want
+          and ("fm1" in _calls) is want and "watch" in _calls)
+# no menu entry (uninstalled, run from sources): no roles
+_calls.clear(); _choice.update(v="kestrel", did=None); _pstate["on"] = True
+st = _Settings({K.fm1.SETTING: True})
+check("sans entrée de menu : aucun rôle", _roles.apply(st, ["k"], {}) is False and not _pstate["on"])
+_choice["did"] = "kestrel.desktop"
+# while Kestrel runs: the choice changes in the desktop's settings
+K.fm1._seen.clear(); _choice["v"] = "kestrel"; K.fm1.note_choice()
+st = _Settings({K.fm1.SETTING: True, K.portal.SETTING: True}); _pstate["on"] = True
+_choice["v"] = "other"; _calls.clear()
+K._watch_roles(_app, w, st, False)
+check(f"Dolphin choisi dans les paramètres : tout rendu au bureau ({_calls})",
+      st[K.fm1.SETTING] is False and not _pstate["on"] and "fm1-off" in _calls and "restart" in _calls)
+_choice["v"] = "kestrel"; _calls.clear()
+K._watch_roles(_app, w, st, False)
+check(f"Kestrel choisi dans les paramètres : il prend tout ({_calls})",
+      st[K.fm1.SETTING] is True and _pstate["on"] and "fm1" in _calls)
+_calls.clear()
+for _ in range(3):
+    K._watch_roles(_app, w, st, False)
+check(f"sans changement de choix : rien de refait ({_calls})", _calls == [])
+(K.fm1.register, K.fm1.unregister, K.fm1.write_service_file, K.fm1.drop_stale_service, K.fm1.background_owner,
+ K.fm1.folder_choice, K.fm1.desktop_id, K.portal.resume, K.portal.enabled, K.portal.set_enabled,
+ K.portal.restart_portal, K.portal.restart_portal_later, _roles.ensure_watch) = _saved
+K.fm1._chosen.clear(); K.fm1._seen.clear()
+# the watch's files: the script starts --sync-roles, or once Kestrel is gone gives everything
+# back and removes itself; the path unit watches mimeapps.list and the menu entries
+_fakek = os.path.join(tmp, "Kestrel test.AppImage"); _out = os.path.join(tmp, "sync.txt")
+open(_fakek, "w").write(f'#!/bin/sh\necho "$@" > "{_out}"\n'); os.chmod(_fakek, 0o755)
+_texts = _roles._texts([_fakek], {"APPIMAGE": _fakek})
+_script = _texts[_roles.script_file()]
+_pathu = [t for f, t in _texts.items() if f.endswith(".path")][0]
+_svcu = [t for f, t in _texts.items() if f.endswith(".service")][0]
+_sp.run(["/bin/sh", "-c", _script, "x"])
+check("surveillance : lance --sync-roles", open(_out).read().strip() == "--sync-roles")
+check("surveillance : mimeapps.list et entrées de menu suivis",
+      "PathChanged=" + os.path.join(os.environ["XDG_CONFIG_HOME"], "mimeapps.list") in _pathu
+      and "/applications\n" in _pathu and "ExecStart=/bin/sh" in _svcu)
+os.makedirs(os.path.dirname(_roles.script_file()), exist_ok=True)
+for f, t in _texts.items():
+    os.makedirs(os.path.dirname(f), exist_ok=True); open(f, "w").write(t)
+os.makedirs(os.path.dirname(K.fm1.service_file()), exist_ok=True); open(K.fm1.service_file(), "w").write("x --dbus-service\n")
+os.remove(_fakek)
+_bin = os.path.join(tmp, "fakebin"); os.makedirs(_bin, exist_ok=True)
+open(os.path.join(_bin, "systemctl"), "w").write("#!/bin/sh\nexit 0\n"); os.chmod(os.path.join(_bin, "systemctl"), 0o755)
+_sp.run(["/bin/sh", _roles.script_file()], env=dict(os.environ, PATH=_bin + ":" + os.environ["PATH"]))
+check("surveillance, Kestrel disparu : fichiers retirés",
+      not any(os.path.exists(f) for f in _texts) and not os.path.exists(K.fm1.service_file()))
 # file: URIs in their three forms, another machine's refused
 from kestrel.fm1 import to_path as _tp
 check("adresses file:", [_tp("file:///a%20b"), _tp("file://localhost/a%20b"), _tp("file:/a%20b"),
@@ -446,5 +565,73 @@ check("option désactivée : fichier retiré, association des dossiers rendue",
                                                          "[Added Associations]\ninode/directory=b.desktop;\n")
 check("option désactivée : service libéré", fm1.owner() == "")
 
+# uninstalled by another tool (AppImage deleted): the file chooser process answers no more in
+# its name (the request is cancelled, the role given back) and leaves
+from PySide6.QtCore import QObject as _QO, Signal as _Sig
+class _FakeServer(_QO):
+    requested = _Sig(object); closed = _Sig(str)
+    replies = []
+    def start(self): return True
+    def reply(self, req, code, results=None): _FakeServer.replies.append(code)
+class _Req:
+    handle = "/r/1"; closed = False; parent_window = ""
+_saved_srv, _saved_heal = _portal.PortalServer, _portal.heal
+_healed_calls = []
+_portal.PortalServer = _FakeServer; _portal.heal = lambda: _healed_calls.append(1)
+os.environ["APPIMAGE"] = os.path.join(tmp, "uninstalled.AppImage")   # never created
+_srv_holder = []
+_orig_init = _FakeServer.__init__
+def _keep(self, *a):
+    _orig_init(self, *a); _srv_holder.append(self)
+    QTimer.singleShot(50, lambda: self.requested.emit(_Req()))
+_FakeServer.__init__ = _keep
+from PySide6.QtCore import QTimer
+_t0 = time.time()
+QTimer.singleShot(8000, K.QApplication.instance().quit)   # safety net
+_ch.run_portal(K.QApplication.instance())
+K.QApplication.instance().setQuitOnLastWindowClosed(True)
+check(f"AppImage supprimée : demande annulée, rôle rendu, processus arrêté ({_FakeServer.replies}, {time.time() - _t0:.1f} s)",
+      _FakeServer.replies == [_portal.CANCELLED] and _healed_calls and time.time() - _t0 < 5)
+_portal.PortalServer, _portal.heal = _saved_srv, _saved_heal
+# FileManager1's activation file for an AppImage removes itself once the AppImage is gone
+_svc = fm1._service_text([os.environ["APPIMAGE"]], {"APPIMAGE": os.environ["APPIMAGE"]})
+_exec = _svc.split("Exec=", 1)[1].strip()
+os.makedirs(os.path.dirname(fm1.service_file()), exist_ok=True)
+open(fm1.service_file(), "w").write(_svc)
+_r = _sp.run(["/bin/sh", "-c", _exec], capture_output=True)
+check("explorateur par défaut : fichier d'activation retiré quand l'AppImage a disparu",
+      "\\" not in _svc and _r.returncode == 1 and not os.path.exists(fm1.service_file()))
+_fake = os.path.join(tmp, "present.AppImage"); _argsf = os.path.join(tmp, "args.txt")
+open(_fake, "w").write(f"#!/bin/sh\necho \"$@\" > {_argsf}\n"); os.chmod(_fake, 0o755)
+_exec2 = fm1._service_text([_fake], {"APPIMAGE": _fake}).split("Exec=", 1)[1].strip()
+_sp.run(["/bin/sh", "-c", _exec2])
+check("explorateur par défaut : AppImage présente, lancée avec --dbus-service",
+      open(_argsf).read().strip() == "--dbus-service")
+del os.environ["APPIMAGE"]
+
+# the choice made in KDE's default applications, read from mimeapps.list: an Exec path in
+# quotes (as Shelly writes it) made xdg-mime skip Kestrel and answer Dolphin
+_apps = os.path.join(os.environ["XDG_DATA_HOME"], "applications"); os.makedirs(_apps, exist_ok=True)
+_had = os.path.exists(os.path.join(_apps, "kestrel.desktop"))
+with open(os.path.join(_apps, "kestrel.desktop"), "w") as f:
+    f.write('[Desktop Entry]\nType=Application\nName=Kestrel\nExec="/no/such dir/Kestrel.AppImage" %U\n')
+_ml = os.path.join(os.environ["XDG_CONFIG_HOME"], "mimeapps.list")
+_ml_old = open(_ml).read() if os.path.exists(_ml) else None
+for _line, _want in (("kestrel.desktop;org.kde.dolphin.desktop;", "kestrel"), ("kestrel-absent.desktop;", "")):
+    with open(_ml, "w") as f:
+        f.write(f"[Added Associations]\ninode/directory=other.desktop;\n\n[Default Applications]\ninode/directory={_line}\n")
+    os.utime(_ml, ns=(time.time_ns(), time.time_ns() + len(_line)))
+    _got = fm1.folder_choice()
+    check(f"choix du bureau lu dans mimeapps.list ({_line} -> {_got!r})",
+          _got == _want or (_want == "" and _got in ("", "other")))
+if _ml_old is None:
+    os.remove(_ml)
+else:
+    open(_ml, "w").write(_ml_old)
+if not _had:
+    os.remove(os.path.join(_apps, "kestrel.desktop"))
+os.makedirs(os.path.join(_qc.cache_root(), "some-appimage"), exist_ok=True)
+K.uninstall()
+check("désinstallation : copie de Qt retirée", not os.path.exists(_qc.cache_root()))
 print("\nTOUS LES TESTS OK" if not fails else f"\nÉCHEC ({len(fails)})")
 sys.stdout.flush(); os._exit(0 if not fails else 1)

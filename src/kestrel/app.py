@@ -16,13 +16,12 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QIcon, QKeySeq
 from PySide6.QtWidgets import (QApplication, QMainWindow, QMessageBox, QScrollBar,
                                QSplitter, QVBoxLayout, QWidget)
 
-from . import fm1, portal
-from .core import (APP_NAME, APP_VERSION, HOME, FileIndex, install, is_installed,
+from . import devices, fm1, portal, qtcache, roles
+from .core import (APP_NAME, APP_VERSION, HOME, appimage_gone, FileIndex, install, is_installed,
                    pretty_path, uninstall)
 from . import i18n, look
 from .i18n import tr
 from . import shortcuts
-from .inspector import Inspector
 from .filemenu import FileMenuMixin
 from .fileactions import FileActionsMixin
 from .desktop import DesktopMixin
@@ -115,8 +114,7 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
         self.panes_host.installEventFilter(self)
         self.drop_overlay = DropOverlay(self.panes_host)
         self._drop_zone = None
-        self.preview = Inspector(self)
-        self.preview.positionToggled.connect(self.toggle_inspector_pos)
+        self._preview = None   # the inspector: built when first shown (see preview)
         self.center_split = QSplitter(Qt.Vertical)
         self.center_split.setHandleWidth(1)
         self.center_split.setChildrenCollapsible(False)
@@ -128,8 +126,7 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
         self.main_split.setStretchFactor(1, 1)
         self.main_split.setCollapsible(1, False)
         self.inspector_pos = self.settings.value("inspectorPos", "right")
-        self._place_inspector()
-        self.main_split.setSizes([230, 840, 320])
+        self.main_split.setSizes([230, 840])
         lay = QVBoxLayout(root)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.main_split)
@@ -178,8 +175,9 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
                 pane._build_pending()   # the hidden second pane: built when first used
         self.panes[1].setVisible(split)
         self.acts["split"].setChecked(split)
-        self.preview.setVisible(self.settings.value("preview", False, bool))
-        self.acts["preview"].setChecked(self.preview.isVisible())
+        if self.settings.value("preview", False, bool):
+            self.preview.setVisible(True)
+        self.acts["preview"].setChecked(self.preview_shown())
         side = self.settings.value("sidebar", True, bool)
         self.sidebar.setVisible(side)
         self.b_expand.setVisible(not side)
@@ -210,7 +208,7 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
             return
         # isVisibleTo(self), not isVisible(): before the window is first shown every child
         # reports isVisible() == False, which put the buttons in the wrong header at startup.
-        if self.preview.isVisibleTo(self) and self.inspector_pos == "right":
+        if self._preview is not None and self._preview.isVisibleTo(self) and self.inspector_pos == "right":
             target = self.preview.right_slot
         elif self.panes[1].isVisibleTo(self) and self.panes_split.orientation() == Qt.Horizontal:
             target = self.panes[1].right_slot
@@ -414,6 +412,25 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
         self.place_controls()
 
     # ----- inspecteur
+    @property
+    def preview(self):
+        """The inspector, built on first use: hidden, it costs nothing at start (its module
+        and its widgets)."""
+        if self._preview is None:
+            from .inspector import Inspector
+            self._preview = Inspector(self)
+            self._preview.setVisible(False)
+            self._preview.positionToggled.connect(self.toggle_inspector_pos)
+            self._place_inspector()
+            if self.inspector_pos != "bottom":
+                side, center = self.main_split.sizes()[:2]
+                self.main_split.setSizes([side, max(200, center - 320), 320])
+        return self._preview
+
+    def preview_shown(self) -> bool:
+        """Whether the inspector is on (as set: also before the window is first shown)."""
+        return self._preview is not None and self._preview.isVisibleTo(self)
+
     def _place_inspector(self):
         """Put the inspector on the right or at the bottom."""
         bottom = self.inspector_pos == "bottom"
@@ -598,7 +615,7 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
         mode = v.mode_of(v.level)
         states = {"details": mode == 0, "treemode": mode == 1, "listmode": mode == 2, "icons": mode == 3,
                   "mixed": v.proxy.mixed, "sidebar": self.sidebar.isVisible(), "locktab": v.locked,
-                  "preview": self.preview.isVisible(), "recursive": v.b_rec.isChecked(),
+                  "preview": self.preview_shown(), "recursive": v.b_rec.isChecked(),
                   "content_search": v.b_content.isChecked(), "previews": look.PREVIEWS["on"],
                   "hidden": self.settings.value("showHidden", False, bool)}
         for key, on in states.items():
@@ -694,7 +711,8 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
 
     def toggle_preview(self, on: bool):
         """Show or hide the inspector."""
-        self.preview.setVisible(on)
+        if on or self._preview is not None:
+            self.preview.setVisible(on)
         self.place_controls()
         if on:
             self.on_selection(self.view())
@@ -739,7 +757,7 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
         """Show the current item in the inspector."""
         if self.active_pane is None or v is not self.view():
             return
-        if self.preview.isVisible():
+        if self._preview is not None and self._preview.isVisible():
             # a search in contents: the text preview jumps to the searched text
             self.preview.find_text = v.filter.text().strip() if v._results_on and v.b_content.isChecked() else ""
             self.preview.find_line = v.current_line()
@@ -831,7 +849,8 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
                 v.proxy._dim = None
                 for view in (v.tree, v.listv, v.grid):
                     view.viewport().update()
-        self.preview.viewer.setBackgroundBrush(QColor(T["base"]))
+        if self._preview is not None:
+            self._preview.viewer.setBackgroundBrush(QColor(T["base"]))
         for w in QApplication.allWidgets():
             if hasattr(w, "retheme"):
                 w.retheme()   # dialogs with colors set in code
@@ -909,7 +928,7 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
             return
         if not self.keep_saved_tabs:
             self._save_tabs(s)
-        s.setValue("preview", self.preview.isVisible())
+        s.setValue("preview", self._preview is not None and self._preview.isVisible())
         s.setValue("sidebar", self.sidebar.isVisible())
         s.setValue("sideExpanded", self.sidebar.expanded_keys())
         s.setValue("bookmarks", self.bookmarks)
@@ -957,6 +976,13 @@ def main():
             # the D-Bus part (Firefox's "Show in folder"…) is set up at Kestrel's next start
             QSettings(APP_NAME, APP_NAME).setValue(fm1.SETTING, True)
         return
+    if "--sync-roles" in sys.argv:
+        # from the watch on the desktop's choice of file manager (kestrel-roles.path)
+        from PySide6.QtCore import QCoreApplication
+        core_app = QCoreApplication(sys.argv[:1])   # the D-Bus calls need one
+        roles.apply(QSettings(APP_NAME, APP_NAME), *MainWindow.launch_command())
+        del core_app
+        return
     if "--uninstall" in sys.argv:
         settings = QSettings(APP_NAME, APP_NAME)
         if settings.value(fm1.SETTING, False, bool):
@@ -983,6 +1009,8 @@ def main():
                  "  --install-default  idem, et définir Kestrel comme explorateur par défaut\n"
                  "  --uninstall        désinstaller\n  --version", app=APP_NAME, version=APP_VERSION))
         return
+    if "--portal" not in sys.argv:
+        devices.prefetch()   # lsblk runs while Qt starts; the sidebar lists the drives
     # les tâches de fond (index, tailles, recherche) rendent la main plus souvent à l'interface
     sys.setswitchinterval(0.0005)
     QApplication.setApplicationName(APP_NAME)
@@ -1039,26 +1067,57 @@ def main():
         if files:
             w.show_paths(files)
     desktop_roles(app, w, settings, dbus_started)
+    qtcache.fill_later()   # AppImage: copy Qt out of it for the next starts (once)
     sys.exit(app.exec())
 
 
+def _watch_roles(app, w, settings, dbus_started):
+    """Every 2 s: the file manager chosen in the desktop's settings decides the roles of this
+    running Kestrel too (the FileManager1 name it holds, a message); the FileManager1 helper
+    process stops answering once its AppImage is deleted (uninstalled by another tool)."""
+    if dbus_started and appimage_gone():
+        fm1.unregister()
+        fm1.drop_stale_service()
+        if not w.isVisible():
+            app.quit()
+        return
+    if not fm1.choice_changed():
+        return
+    was = settings.value(fm1.SETTING, False, bool)
+    on = roles.apply(settings, *MainWindow.launch_command())
+    if on:
+        fm1.register(w.handle_fm1)
+    else:
+        fm1.unregister()
+        if dbus_started and not w.isVisible():
+            app.quit()
+    if on != was and w.isVisible():
+        w.toast(tr("Kestrel est l'explorateur de fichiers par défaut, fenêtres « Ouvrir » et "
+                   "« Enregistrer » des autres applications comprises") if on else
+                tr("Un autre explorateur de fichiers a été choisi : Kestrel lui rend la main"))
+
+
 def desktop_roles(app, w, settings, dbus_started=False):
-    """Take up the desktop roles turned on in Options → Système: the file manager service
-    (Firefox's "Show in folder") and the file chooser of other applications."""
-    if dbus_started or settings.value(fm1.SETTING, False, bool):
-        if settings.value(fm1.SETTING, False, bool):
-            cmd, env = MainWindow.launch_command()
-            fm1.write_service_file(cmd, env)   # an updated AppImage has another file name
+    """Take up the desktop roles if Kestrel is the file manager chosen in the desktop's
+    settings: folders, the FileManager1 service (Firefox's "Show in folder") and the file
+    dialogs of other applications, all together (roles.py)."""
+    cmd, env = MainWindow.launch_command()
+    on = roles.apply(settings, cmd, env)
+    if dbus_started or on:
         owns = fm1.register(w.handle_fm1)
         if not owns and not dbus_started and fm1.background_owner():
             QTimer.singleShot(800, w.take_over_fm1)
         if dbus_started:
             # nothing to do if another Kestrel got the name, or if no request comes
             QTimer.singleShot(0 if not owns else 20000, lambda: w.isVisible() or app.quit())
-    # independent of the file manager role (1.5.29 only registered FileManager1 when both
-    # were on)
-    if settings.value(portal.SETTING, False, bool) and portal.resume(*MainWindow.launch_command()):
-        portal.restart_portal()
+    # the choice may change while Kestrel runs; the systemd watch (installed in the background,
+    # systemctl is slow) covers the times when Kestrel is not running
+    app._roles_watch = QTimer(app)
+    app._roles_watch.timeout.connect(lambda: _watch_roles(app, w, settings, dbus_started))
+    app._roles_watch.start(2000)
+    if not dbus_started:
+        import threading
+        threading.Thread(target=roles.ensure_watch, args=(cmd, env), daemon=True).start()
 
 
 if __name__ == "__main__":

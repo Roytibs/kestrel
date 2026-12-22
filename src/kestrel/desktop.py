@@ -12,7 +12,7 @@ import time
 from PySide6.QtDBus import QDBusConnection
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
-from . import fm1, portal
+from . import fm1, roles
 from .core import APP_NAME, HOME, InstallDialog, install, pretty_path, uninstall
 from .i18n import tr
 
@@ -166,32 +166,14 @@ class DesktopMixin:
                 return True
         return False
 
-    def set_file_chooser(self, on: bool):
-        """Serve the file dialogs ("Open…", "Save as…") of the applications that ask the desktop
-        portal for them (GTK and Flatpak applications, Firefox…), or give them back to the desktop."""
-        cmd, env = self.launch_command()
-        try:
-            changed = portal.set_enabled(on, cmd, env)
-        except OSError as e:
-            QMessageBox.warning(self, APP_NAME, str(e))
-            return
-        self.settings.setValue(portal.SETTING, on)
-        if changed and not portal.restart_portal():
-            self.toast(tr("Le changement s'appliquera à la prochaine session"))
-            return
-        self.toast(tr("Les autres applications choisissent leurs fichiers avec Kestrel") if on
-                   else tr("Les autres applications retrouvent le sélecteur de fichiers du bureau"))
-
     def set_default_file_manager(self, on: bool, quiet: bool = False):
-        """Make Kestrel the desktop's file manager (folders, FileManager1 requests such as
-        Firefox's "Show in folder"), or give the role back to the system's."""
+        """Record Kestrel as the desktop's file manager (at install, with the box checked), or
+        drop it (at uninstall); the roles then follow that choice (roles.py)."""
         cmd, env = self.launch_command()
         problem = fm1.set_default(on, cmd, env)
-        self.settings.setValue(fm1.SETTING, on)
+        on = roles.apply(self.settings, cmd, env)
         if not on:
             fm1.unregister()
-            if not quiet:
-                self.toast(tr("Kestrel n'est plus l'explorateur de fichiers par défaut"))
             return
         owns = fm1.register(self.handle_fm1)
         if quiet:

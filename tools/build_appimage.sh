@@ -8,8 +8,9 @@
 # downloads the base Python AppImage and appimagetool; pip downloads PySide6), and python3
 # with venv. python-appimage is installed in a throwaway virtualenv unless it is on PATH.
 #
-# After python-appimage has built the image, two parts PySide6-Essentials lacks are added and
-# the image is repacked (needs squashfs-tools, and 7z or bsdtar):
+# After python-appimage has built the image, two parts PySide6-Essentials lacks are added, the
+# parts of Qt Kestrel never loads are removed (tools/prune_pyside.py) and the image is repacked
+# (needs squashfs-tools, readelf, and 7z or bsdtar):
 # - the audio player: QtMultimedia and its FFmpeg libraries from the PySide6-Addons wheel of
 #   the same version (154 MB installed; this part ~60 MB, +10 MB to the AppImage);
 #   KESTREL_AUDIO=0 leaves it out;
@@ -60,13 +61,11 @@ printf 'PySide6-Essentials\n%s\n' "$ROOT" > "$WORK/recipe/requirements.txt"
 IMG="$WORK/Kestrel-x86_64.AppImage"
 
 AUDIO=${KESTREL_AUDIO:-1}; PDF=${KESTREL_PDF:-1}
-if [ "$AUDIO" != 0 ] || [ "$PDF" != 0 ]; then
-    OFFSET=$("$IMG" --appimage-offset)
-    (cd "$WORK" && "$IMG" --appimage-extract >/dev/null)
-    R="$WORK/squashfs-root"
-    SP=$(dirname "$(find "$R" -path '*/site-packages/PySide6/__init__.py' | head -n1)")
-    PSV=$(ls -d "$(dirname "$SP")"/pyside6_essentials-*.dist-info | sed 's/.*essentials-\(.*\)\.dist-info/\1/')
-fi
+OFFSET=$("$IMG" --appimage-offset)
+(cd "$WORK" && "$IMG" --appimage-extract >/dev/null)
+R="$WORK/squashfs-root"
+SP=$(dirname "$(find "$R" -path '*/site-packages/PySide6/__init__.py' | head -n1)")
+PSV=$(ls -d "$(dirname "$SP")"/pyside6_essentials-*.dist-info | sed 's/.*essentials-\(.*\)\.dist-info/\1/')
 
 if [ "$AUDIO" != 0 ]; then
     # audio player: QtMultimedia and FFmpeg from PySide6-Addons, same version as Essentials
@@ -127,13 +126,14 @@ PY
     echo "pdf: $(basename "$LIB")"
 fi
 
-if [ "$AUDIO" != 0 ] || [ "$PDF" != 0 ]; then
-    mksquashfs "$R" "$WORK/fs.sqfs" -root-owned -noappend -comp zstd -quiet >/dev/null
-    head -c "$OFFSET" "$IMG" > "$WORK/full.AppImage"
-    cat "$WORK/fs.sqfs" >> "$WORK/full.AppImage"
-    chmod +x "$WORK/full.AppImage"
-    IMG="$WORK/full.AppImage"
-fi
+# the parts of PySide6-Essentials Kestrel never loads (QML, Quick, Designer, Qt's tools…)
+python3 "$ROOT/tools/prune_pyside.py" "$(dirname "$SP")"
+
+mksquashfs "$R" "$WORK/fs.sqfs" -root-owned -noappend -comp zstd -quiet >/dev/null
+head -c "$OFFSET" "$IMG" > "$WORK/full.AppImage"
+cat "$WORK/fs.sqfs" >> "$WORK/full.AppImage"
+chmod +x "$WORK/full.AppImage"
+IMG="$WORK/full.AppImage"
 
 mkdir -p "$OUT"
 mv "$IMG" "$OUT/Kestrel-$VERSION-x86_64.AppImage"

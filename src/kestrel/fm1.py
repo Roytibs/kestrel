@@ -165,6 +165,14 @@ def _service_text(cmd: list[str], env: dict) -> str:
     if env.get("PYTHONPATH") and not env.get("APPIMAGE"):
         parts = ["/usr/bin/env", "PYTHONPATH=" + env["PYTHONPATH"]] + parts
     exec_line = " ".join(shlex.quote(p) for p in parts + ["--dbus-service"])
+    if env.get("APPIMAGE") and len(parts) == 1:
+        # an AppImage deleted by another tool (uninstalled, replaced): the file removes itself
+        # instead of failing at every "Show in folder"; the bus then finds the other file
+        # managers' service again
+        script = f'if [ -e "$0" ]; then exec "$0" --dbus-service; fi ; rm -f {shlex.quote(service_file())} ; exit 1'
+        checked = " ".join(shlex.quote(p) for p in ["/bin/sh", "-c", script, parts[0]])
+        if "\\" not in checked:   # the .service format reads a backslash as an escape
+            exec_line = checked
     return f"[D-BUS Service]\nName={SERVICE}\nExec={exec_line}\n"
 
 
@@ -173,6 +181,16 @@ def _is_ours(path: str) -> bool:
         return "--dbus-service" in open(path, encoding="utf-8").read()
     except OSError:
         return False
+
+
+def drop_stale_service():
+    """Remove our activation file (its Kestrel is gone) and have the bus forget it."""
+    if _is_ours(service_file()):
+        try:
+            os.remove(service_file())
+        except OSError:
+            return
+        _reload_bus()
 
 
 def write_service_file(cmd: list[str], env: dict) -> bool:
@@ -204,12 +222,84 @@ def _mimeapps() -> str:
                         "mimeapps.list")
 
 
+def _mimeapps_lists() -> list[str]:
+    """The mimeapps.list files in the freedesktop lookup order (desktop-specific first)."""
+    desktops = [d.lower() for d in (os.environ.get("XDG_CURRENT_DESKTOP") or "").split(":") if d]
+    config = [os.path.dirname(_mimeapps())] + (os.environ.get("XDG_CONFIG_DIRS") or "/etc/xdg").split(":")
+    data = [_data_home()] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    out = []
+    for d in config + [os.path.join(d, "applications") for d in data]:
+        out += [os.path.join(d, f"{de}-mimeapps.list") for de in desktops] + [os.path.join(d, "mimeapps.list")]
+    return out
+
+
+def _installed(desktop_file: str) -> bool:
+    dirs = [_data_home()] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    return any(os.path.isfile(os.path.join(d, "applications", desktop_file)) for d in dirs)
+
+
 def folder_handler() -> str:
-    """The desktop entry that opens folders now ("" if unknown)."""
-    if not shutil.which("xdg-mime"):
-        return ""
-    r = subprocess.run(["xdg-mime", "query", "default", "inode/directory"], capture_output=True, text=True)
-    return r.stdout.strip()
+    """The desktop entry that opens folders now, read from the mimeapps.list files as the
+    desktop writes them (KDE's default applications…): "" if none is set. Not xdg-mime, which
+    skips an entry whose Exec path is quoted (as Shelly writes them) and falls back to another."""
+    for path in _mimeapps_lists():
+        try:
+            lines = open(path, encoding="utf-8").read().splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        section = ""
+        for ln in lines:
+            ln = ln.strip()
+            if ln.startswith("["):
+                section = ln
+            elif section == "[Default Applications]" and ln.partition("=")[0].strip() == "inode/directory":
+                for app in ln.partition("=")[2].split(";"):
+                    if app.strip() and _installed(app.strip()):
+                        return app.strip()
+    return ""
+
+
+_chosen = {}   # the mimeapps.list files' mtimes -> who opens folders
+
+
+def folder_choice() -> str:
+    """Who opens folders now, as chosen in Kestrel or in the desktop's settings (KDE's
+    default applications…): "kestrel", "other", or "" when unsure (no Kestrel menu entry,
+    nothing set). Reads the files again only when one has changed: cheap enough to check often."""
+    stamp = []
+    for path in _mimeapps_lists():
+        try:
+            stamp.append(os.stat(path).st_mtime_ns)
+        except OSError:
+            stamp.append(None)
+    if _chosen.get("stamp") != stamp:
+        did, handler = desktop_id(), folder_handler()
+        _chosen.update(stamp=stamp, choice="" if not (did and handler) else
+                       "kestrel" if handler == did else "other")
+    return _chosen["choice"]
+
+
+_seen = {}   # the last choice acted upon
+
+
+def choice_changed() -> str:
+    """folder_choice() when it differs from the last one seen ("" otherwise): Kestrel follows
+    a choice made elsewhere once, and never undoes its own (note_choice() after a change)."""
+    choice = folder_choice()
+    if choice and choice != _seen.get("choice"):
+        _seen["choice"] = choice
+        return choice
+    return ""
+
+
+def note_choice():
+    """The current choice is Kestrel's own doing: not a change to follow."""
+    _seen["choice"] = folder_choice()
+
+
+def chose_other() -> bool:
+    """True when another file manager opens folders now: Kestrel gives its roles back."""
+    return folder_choice() == "other"
 
 
 def set_default(on: bool, cmd: list[str], env: dict) -> str:

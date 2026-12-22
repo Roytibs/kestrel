@@ -4,6 +4,39 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## 1.5.31 — 2026-12-22
+### Changed
+- **The desktop's choice of file manager decides** (KDE's System Settings → Default
+  Applications, GNOME's…): when it is Kestrel, Kestrel also answers Firefox's "Show in folder"
+  and the other applications' "Open…" / "Save as…" windows; when it is another one, all of it
+  goes back to the desktop. The two switches in Options → Système are gone: the page shows the
+  current file manager and opens the desktop's settings. An installed Kestrel sets up a systemd
+  user watch (kestrel-roles.path) on mimeapps.list and the menu entries, so the change applies
+  at once even when Kestrel is not running; if Kestrel was removed by another tool, the watch
+  gives everything back and removes itself. The choice is read from mimeapps.list itself:
+  xdg-mime skips a menu entry whose program path is quoted (as AppImage managers write them).
+
+### Fixed
+- **Kestrel uninstalled by another tool** (an AppImage manager such as Shelly deleting the
+  AppImage): a file chooser process already running went on answering, so "Open…" dialogs
+  still showed Kestrel, and "Show in folder" failed. Kestrel's background processes now
+  notice their AppImage is gone, give the file dialogs back to the desktop and leave; the
+  file manager service's activation file removes itself instead of failing.
+
+### Improved
+- **Faster start with the AppImage** (about 125 ms, a third: ~390 → ~265 ms to the first
+  paint, measured cold): an AppImage is mounted afresh at every launch and its files read and
+  decompressed again, so after the first launch of an AppImage Kestrel keeps a copy of the
+  files every start loads outside it (~95 MB in ~/.cache/Kestrel/qt: Qt's libraries, PySide's
+  modules, its own package and the standard modules it uses) and loads them from there. The
+  copy belongs to one AppImage file and is replaced along with it; any mismatch means a
+  normal start.
+- **Smaller AppImage** (108 → 74 MB): the parts of PySide6-Essentials Kestrel never loads
+  (QML, Quick, Designer, Qt's tools, unused plugins) are left out, keeping every library a
+  kept file needs (checked at build time).
+- The inspector is built when first shown, and the drives are listed while Qt starts; the
+  AppImage starts Python directly instead of through two shells that stayed alive.
+
 ## 1.5.30 — 2026-12-21
 ### Fixed
 - **Default file manager** (1.5.29): Kestrel took the desktop's file manager service

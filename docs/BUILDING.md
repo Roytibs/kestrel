@@ -29,7 +29,18 @@ It runs [python-appimage](https://github.com/niess/python-appimage) (installed i
 virtualenv unless already on `PATH`) with the files in `recipe/`: a manylinux CPython 3.12,
 PySide6-Essentials from PyPI, and the `kestrel` package built from the checkout. It needs
 network access (the base Python AppImage, appimagetool and the wheels) and takes well under a
-minute once downloaded. The result is about 108 MB.
+minute once downloaded. The result is about 74 MB: `tools/prune_pyside.py` leaves out the
+parts of PySide6-Essentials Kestrel never loads (QML, Quick, Designer, Qt's tools, unused
+plugins and translations), keeping every library of `Qt/lib` that a kept file needs (its ELF
+`NEEDED` entries, followed transitively, read with `readelf`); the build fails if a kept file
+needs a missing bundled library. `recipe/entrypoint.sh` starts the interpreter itself with
+`exec` (python-appimage's `usr/bin/python` wrapper is a second shell).
+
+At run time, `src/kestrel/qtcache.py` keeps a copy of what every start loads outside the
+AppImage (`~/.cache/Kestrel/qt/<key>/`, ~95 MB): a mounted AppImage is read through FUSE,
+afresh at each launch, which cost about 125 ms of a ~390 ms start. The copy is made 20 s after
+the first launch of an AppImage and used from the next one; `KESTREL_NO_QT_CACHE=1` turns it
+off.
 
 Compared with the distribution's PySide6:
 - **PDF pages**: the pip wheels have no QtPdf Python module. The inspector then reads every

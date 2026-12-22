@@ -40,8 +40,10 @@ modules by part, without behaviour changes:
 | `fileactions.py` | `FileActionsMixin`: clipboard, file operations, new items, archives, devices |
 | `desktop.py` | `DesktopMixin`: launching Kestrel again (new window, restart), install, being the default file manager |
 | `fm1.py` | the `org.freedesktop.FileManager1` D-Bus object, its activation file and the folder association |
+| `roles.py` | the desktop roles (FileManager1 + file chooser) follow the file manager chosen in the desktop's settings, read from `mimeapps.list`; `kestrel --sync-roles` and the systemd user watch `kestrel-roles.path` that runs it |
 | `portal.py` | the `org.freedesktop.impl.portal.FileChooser` backend: `PortalServer` (bus name, calls → `Request` objects, replies) and the portal configuration (`kestrel.portal`, `<desktop>-portals.conf`, activation file with its self-healing check) |
 | `chooser.py` | `FileChooserDialog` (places, a `FolderView`, name, type filter, choices) and `run_portal`, the `kestrel --portal` process |
+| `qtcache.py` | AppImage only, imported first by `__init__`: `preload()` loads Qt's libraries (ctypes, by absolute path, before PySide6), PySide's modules (an import finder) and Python files from a copy in `~/.cache/Kestrel/qt/<key>/`; `fill()` makes that copy once per AppImage file. No Qt import |
 | `vendor/jeepney/` | jeepney 0.9.0 (MIT), pure-Python D-Bus: the portal methods take and return nested types (`u`, `a(sa(us))`…) that PySide6's QtDBus can neither decode nor build |
 
 `MainWindow` and `FolderView` inherit their mixins (plain classes listed before the Qt base),

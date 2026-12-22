@@ -15,11 +15,11 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QHBo
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
                                QPushButton, QSplitter, QVBoxLayout)
 
-from .core import APP_NAME, HOME, unique_dest
+from .core import APP_NAME, HOME, appimage_gone, unique_dest
 from .folderview import FolderView
 from .i18n import tr
 from .icons import color_icon, icon_for
-from . import portal
+from . import fm1, portal, roles
 
 _MIME = QMimeDatabase()
 
@@ -423,7 +423,31 @@ def run_portal(app: QApplication) -> int:
     scale = float(os.environ.get("KESTREL_PORTAL_IDLE_SCALE", "1") or 1)   # tests: shorter waits
     idle.start(int(FIRST_IDLE_MS * scale))
 
+    # uninstalled meanwhile (deleted AppImage), or another file manager chosen (Dolphin, in the
+    # desktop's settings): give the file dialogs back to the desktop and leave, rather than
+    # answer in Kestrel's name; open dialogs finish first
+    gone = {"healed": False}
+
+    def check_gone():
+        if not gone["healed"] and appimage_gone():
+            gone["healed"] = True
+            portal.heal()
+        elif not gone["healed"] and fm1.choice_changed():
+            # the systemd watch does the same; this covers a session without it
+            from .app import MainWindow
+            if not roles.apply(QSettings(APP_NAME, APP_NAME), *MainWindow.launch_command(), restart_now=False):
+                gone["healed"] = True
+        if gone["healed"] and not dialogs:
+            app.quit()
+    watch = QTimer()
+    watch.timeout.connect(check_gone)
+    watch.start(2000)
+
     def requested(req):
+        check_gone()
+        if gone["healed"]:
+            server.reply(req, portal.CANCELLED)   # the application can ask again: KDE's then
+            return
         idle.stop()
         dlg = FileChooserDialog(req)
         dialogs[req.handle] = dlg
@@ -439,6 +463,8 @@ def run_portal(app: QApplication) -> int:
             dlg.deleteLater()
             if not dialogs:
                 idle.start(int(IDLE_QUIT_MS * scale))
+                if gone["healed"]:
+                    app.quit()
         dlg.finished.connect(finished)
         dlg.set_parent_window(req.parent_window)
         dlg.show()

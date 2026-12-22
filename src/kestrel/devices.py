@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit,
@@ -83,12 +84,38 @@ def _b(v) -> bool:
     return v in (True, 1, "1", "true")
 
 
+LSBLK_COLS = "NAME,KNAME,PATH,LABEL,FSTYPE,SIZE,MOUNTPOINTS,RM,HOTPLUG,TYPE,TRAN,MODEL,PARTTYPE,UUID"  # i18n: no
+_early = None   # (process, start time): lsblk started at launch, see prefetch()
+
+
+def prefetch():
+    """Start lsblk now, at launch, so the sidebar's first listing finds it done (~5 ms)."""
+    global _early
+    exe = _which("lsblk")
+    if exe:
+        try:
+            _early = (subprocess.Popen([exe, "-J", "-b", "-o", LSBLK_COLS], stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, text=True), time.monotonic())
+        except OSError:
+            _early = None
+
+
 def _lsblk() -> dict:
     """Run ``lsblk -J`` and return its parsed JSON (retrying with MOUNTPOINT for old versions)."""
+    global _early
+    if _early is not None:
+        proc, started = _early
+        _early = None
+        try:
+            out, _ = proc.communicate(timeout=4)
+            if proc.returncode == 0 and time.monotonic() - started < 3:   # still current
+                return json.loads(out)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            proc.kill()
     exe = _which("lsblk")
     if not exe:
         return {}
-    cols = "NAME,KNAME,PATH,LABEL,FSTYPE,SIZE,MOUNTPOINTS,RM,HOTPLUG,TYPE,TRAN,MODEL,PARTTYPE,UUID"  # i18n: no
+    cols = LSBLK_COLS
     for c in (cols, cols.replace("MOUNTPOINTS", "MOUNTPOINT")):
         try:
             out = subprocess.run([exe, "-J", "-b", "-o", c], capture_output=True, timeout=4, text=True)

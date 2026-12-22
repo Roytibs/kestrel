@@ -6,6 +6,7 @@ start (theme, title bar, GPU rendering) say so next to them.
 """
 from __future__ import annotations
 
+import subprocess
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QSize, Qt
@@ -13,7 +14,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QDialog, QFrame, QHBoxLa
                                QListWidget, QListWidgetItem, QPushButton, QRadioButton,
                                QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
-from . import look
+from . import look, roles
 from .i18n import LANG, LANGUAGES, resolve_language, tr
 from .widgets import shortcut_text
 from .look import ui_icon
@@ -194,16 +195,19 @@ class OptionsDialog(QDialog):
                else tr("Kestrel indexe votre dossier personnel et les disques montés pour « Aller à »."))
         p.button(tr("Reconstruire l'index"), "refresh", win.reindex)
         p.heading(tr("Intégration au bureau"))
-        p.switch(tr("Explorateur de fichiers par défaut"), s.value("defaultFileManager", False, bool),
-                 win.set_default_file_manager,
-                 tr("Les dossiers ouverts depuis les autres applications s'ouvrent dans Kestrel, "
-                    "avec le fichier sélectionné (par exemple « Afficher dans le dossier » des "
-                    "téléchargements de Firefox)."))
-        p.switch(tr("Sélecteur de fichiers des autres applications"), s.value("fileChooser", False, bool),
-                 win.set_file_chooser,
-                 tr("« Ouvrir… » et « Enregistrer sous… » des applications qui passent par le portail du "
-                    "bureau (applications GTK et Flatpak, Firefox…) s'ouvrent dans Kestrel. Les "
-                    "applications KDE gardent leur propre fenêtre."))
+        name = roles.handler_name()
+        on = s.value("defaultFileManager", False, bool)
+        p.note(tr("Explorateur de fichiers par défaut : {name}.", name="Kestrel" if on else name)
+               if (name or on) else tr("Explorateur de fichiers par défaut : non défini."))
+        p.note(tr("Il se choisit dans les paramètres du bureau. Quand c'est Kestrel, il ouvre aussi les "
+                  "dossiers demandés par les autres applications (« Afficher dans le dossier » de "
+                  "Firefox…) et leurs fenêtres « Ouvrir… » et « Enregistrer sous… » (applications GTK "
+                  "et Flatpak, Firefox… ; les applications KDE gardent la leur). Quand c'en est un "
+                  "autre, tout revient au bureau."))
+        cmd = roles.settings_command()
+        if cmd:
+            p.button(tr("Choisir l'explorateur par défaut…"), "app", lambda: subprocess.Popen(
+                cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         p.button(tr("Installer / intégrer au système…"), "download", lambda: win.offer_install(force=True))
         p.button(tr("Désinstaller Kestrel"), "trash", win.do_uninstall)
         p.end()

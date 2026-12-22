@@ -315,6 +315,14 @@ def healed_marker() -> str:
     return os.path.join(_data_home(), "kestrel", "portal-healed")
 
 
+def _restart_command() -> str:
+    """The shell command restarting the desktop portal; a no-op for the test suites, which run
+    in the user's session (KESTREL_NO_PORTAL_RESTART)."""
+    if os.environ.get("KESTREL_NO_PORTAL_RESTART"):
+        return "true"
+    return "systemctl --user try-restart xdg-desktop-portal.service"
+
+
 def _heal_script() -> str:
     """Shell commands giving the file dialogs back to the desktop: the portal does not fall
     back by itself, and without a working backend no application would get a file dialog."""
@@ -324,7 +332,7 @@ def _heal_script() -> str:
     return (f"sed -i -e {q('/^' + key + '$/d')} -e {q('s/^' + MARK + ' previous //')} {q(conf_file())} ; "
             f"rm -f {q(portal_file())} ; mkdir -p {q(os.path.dirname(healed_marker()))} ; "
             f"touch {q(healed_marker())} ; "
-            "( sleep 2 ; systemctl --user try-restart xdg-desktop-portal.service ) >/dev/null 2>&1 &")
+            f"( sleep 2 ; {_restart_command()} ) >/dev/null 2>&1 &")
 
 
 def write_service_file(cmd: list[str], env: dict) -> bool:
@@ -389,11 +397,23 @@ def heal():
 def restart_portal() -> bool:
     """Restart the desktop portal so that it reads its configuration again (applications
     asking for a file at that very moment get an error and can ask again)."""
+    if os.environ.get("KESTREL_NO_PORTAL_RESTART"):
+        return True
     if not shutil.which("systemctl"):
         return False
     r = subprocess.run(["systemctl", "--user", "try-restart", "xdg-desktop-portal.service"],
                        capture_output=True, timeout=30)
     return r.returncode == 0
+
+
+def restart_portal_later():
+    """restart_portal() two seconds from now, from a separate process: for the file chooser
+    process itself, which must first answer the portal's pending call."""
+    try:
+        subprocess.Popen(["/bin/sh", "-c", f"sleep 2 ; {_restart_command()}"],
+                         start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
 
 
 def _reload_bus():

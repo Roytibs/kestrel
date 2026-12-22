@@ -26,12 +26,20 @@ from . import i18n
 from .i18n import tr, tr_n
 
 APP_NAME = "Kestrel"
-APP_VERSION = "1.5.30"
+APP_VERSION = "1.5.31"
 HOME = os.path.expanduser("~")
 
 # --------------------------------------------------------------------------
 # Utilitaires
 # --------------------------------------------------------------------------
+def appimage_gone() -> bool:
+    """True when this Kestrel runs from an AppImage that has been deleted since (uninstalled
+    by another tool, or replaced by a newer file): a running process can go on, but must not
+    keep serving the desktop in the name of a Kestrel that is no longer there."""
+    appimage = os.environ.get("APPIMAGE")
+    return bool(appimage) and not os.path.exists(appimage)
+
+
 def clean_env() -> dict:
     """Return an environment for launching an external application, without AppImage-specific variables."""
     env = dict(os.environ)
@@ -1059,6 +1067,10 @@ def uninstall():
         os.remove(LINK_BIN)
     if os.path.isdir(INSTALL_DIR) and not os.listdir(INSTALL_DIR):
         os.rmdir(INSTALL_DIR)
+    from . import qtcache, roles
+    roles.remove_watch()   # the watch on the desktop's choice of file manager
+    # the AppImage's copy of Qt (~95 MB); a running Kestrel keeps its mapping
+    shutil.rmtree(qtcache.cache_root(), ignore_errors=True)
 
 
 class InstallDialog(QDialog):
