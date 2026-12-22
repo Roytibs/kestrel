@@ -661,13 +661,17 @@ if _inst.QDBusConnection.sessionBus().isConnected():
     OUT = os.path.join(tmp, "dehors"); os.makedirs(OUT, exist_ok=True); open(os.path.join(OUT, "x.txt"), "w").close()
     _n0 = w.active_pane.bar.count()
     _src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
-    _p = _sp.Popen([sys.executable, "-P", "-m", "kestrel", OUT], env=dict(os.environ, PYTHONPATH=_src),
+    _flags = ["-P"] if sys.version_info >= (3, 11) else []   # no -P before Python 3.11
+    _p = _sp.Popen([sys.executable, *_flags, "-m", "kestrel", OUT], env=dict(os.environ, PYTHONPATH=_src),
                    stdout=_sp.DEVNULL, stderr=_sp.PIPE)
     _t0 = time.time()
     while _p.poll() is None and time.time() - _t0 < 20:
         wait(50)
     wait(300)
-    check(f"instance : second lancement terminé ({_p.returncode}, {time.time() - _t0:.1f} s)",
+    if _p.poll() is None:   # opened a window of its own: stop it (this test's own process)
+        _p.kill()
+    _err = _p.stderr.read().decode(errors="replace").strip().splitlines()[-3:]
+    check(f"instance : second lancement terminé ({_p.returncode}, {time.time() - _t0:.1f} s) {_err if _p.returncode else ''}",
           _p.returncode == 0)
     check("instance : dossier ouvert dans un nouvel onglet de la fenêtre",
           w.active_pane.bar.count() == _n0 + 1 and w.view().current == OUT)
