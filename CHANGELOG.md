@@ -4,6 +4,20 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## 1.5.32 — 2026-12-22
+### Improved
+- **The file chooser window looks like the explorer**: the places panel is drawn as the
+  sidebar (Favoris, Emplacements, Stockage with the drives' usage bars, the current place lit);
+  the bottom is a tidy grid as in KDE's dialogs, the name field with the main button at its
+  right and the type with Cancel below it; "New folder" is a button in the toolbar. In "Open"
+  the field shows the chosen file's name, and a name or path can be typed there. A disabled
+  main button no longer looks enabled.
+
+### Fixed
+- The desktop's choice of file manager could be missed when mimeapps.list changed twice within
+  a clock tick (file times are coarse on many kernels): the files' contents are compared now.
+  Kestrel's own install or uninstall decides when the desktop sets no file manager at all.
+
 ## 1.5.31 — 2026-12-22
 ### Changed
 - **The desktop's choice of file manager decides** (KDE's System Settings → Default

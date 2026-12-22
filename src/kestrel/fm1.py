@@ -259,17 +259,20 @@ def folder_handler() -> str:
     return ""
 
 
-_chosen = {}   # the mimeapps.list files' mtimes -> who opens folders
+_chosen = {}   # the mimeapps.list files' contents -> who opens folders
 
 
 def folder_choice() -> str:
     """Who opens folders now, as chosen in Kestrel or in the desktop's settings (KDE's
     default applications…): "kestrel", "other", or "" when unsure (no Kestrel menu entry,
-    nothing set). Reads the files again only when one has changed: cheap enough to check often."""
+    nothing set). Works it out again only when a file's content changed (not its time: two
+    writes within a clock tick keep the same one on many kernels); a few small files, cheap
+    enough to check often."""
     stamp = []
     for path in _mimeapps_lists():
         try:
-            stamp.append(os.stat(path).st_mtime_ns)
+            with open(path, "rb") as f:
+                stamp.append(f.read())
         except OSError:
             stamp.append(None)
     if _chosen.get("stamp") != stamp:

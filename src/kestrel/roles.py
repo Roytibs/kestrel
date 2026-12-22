@@ -28,12 +28,13 @@ def wanted() -> bool | None:
     return True if choice == "kestrel" else False if choice == "other" else None
 
 
-def apply(settings, cmd: list[str], env: dict, restart_now: bool = True) -> bool:
+def apply(settings, cmd: list[str], env: dict, restart_now: bool = True, unset: bool | None = None) -> bool:
     """Bring the roles in line with the desktop's choice; returns whether Kestrel holds them.
-    Idempotent: the portal is restarted only if its configuration changed."""
+    With nothing set, ``unset`` decides (Kestrel's own install or uninstall), else the roles
+    stay as they were. Idempotent: the portal is restarted only if its configuration changed."""
     want = wanted()
     if want is None:
-        want = settings.value(fm1.SETTING, False, bool)
+        want = settings.value(fm1.SETTING, False, bool) if unset is None else unset
     if want:
         fm1.write_service_file(cmd, env)   # an updated AppImage has another file name
     else:

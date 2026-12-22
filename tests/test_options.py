@@ -446,6 +446,15 @@ _vis = sorted(d.view.proxy.data(d.view.proxy.index(i, 0)) for i in range(d.view.
 d.view.select_names(["b.png", "c.png"]); wait(50); d._accept()
 check(f"sélecteur : ouvrir plusieurs images ({_vis})", _vis == ["b.png", "c.png", "d.jpg", "sous"]
       and [os.path.basename(p) for p in d.chosen] == ["b.png", "c.png"] and d.result() == _ch.QDialog.Accepted)
+d = _ch.FileChooserDialog(_req("OpenFile", current_folder=os.fsencode(CH) + b"\0"))
+d.show(); wait(300)
+d.view.select_names(["b.png"]); wait(50)
+_shown = d.name.text()
+d.view.tree.clearSelection(); d.name.setText("c.png"); d._update_ok()
+_ok = d.ok.isEnabled(); d._accept()
+_lit = d.places.currentItem().data(0, _ch.SidebarDelegate.PATH) if d.places.currentItem() else None
+check(f"sélecteur : nom affiché ({_shown}), nom tapé ouvert, emplacement en surbrillance ({_lit})",
+      _shown == "b.png" and _ok and d.chosen == [os.path.join(CH, "c.png")] and _lit and CH.startswith(_lit))
 d = _ch.FileChooserDialog(_req("SaveFile", current_name="a.txt", current_folder=os.fsencode(CH) + b"\0"))
 d.show(); wait(200)
 d._accept()

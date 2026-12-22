@@ -70,6 +70,7 @@ def stylesheet() -> str:
     #sidebarBox {{ background: {t['side']}; border-right: 1px solid {t['border']}; }}
     QTreeWidget#sidebar {{ background: {t['side']}; border: none; }}
     QTreeWidget#sidebar::item {{ border: none; }}
+    #chooserFoot {{ background: {t['side']}; border-top: 1px solid {t['border']}; }}
 
     /* --- vues --- */
     #toolBar, #bottomBar {{ background: {t['base']}; }}
@@ -186,6 +187,8 @@ def stylesheet() -> str:
     QPushButton {{ background: {t['chip']}; border: 1px solid {t['border']}; border-radius: 6px; padding: 6px 14px; }}
     QPushButton:hover {{ border-color: {t['acc']}; }}
     QPushButton:default {{ background: {t['acc']}; color: white; border-color: {t['acc']}; }}
+    QPushButton:disabled {{ color: {t['dim']}; border-color: {t['border']}; }}
+    QPushButton:default:disabled {{ background: {t['chip']}; color: {t['dim']}; border-color: {t['border']}; }}
     QComboBox, QSpinBox {{ background: {t['input']}; border: 1px solid {t['border']}; border-radius: 6px; padding: 4px 8px; }}
     QComboBox::drop-down {{ border: none; width: 22px; }}
     QComboBox::down-arrow {{ image: url({chev}); width: 14px; height: 14px; }}

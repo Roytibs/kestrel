@@ -26,7 +26,7 @@ from . import i18n
 from .i18n import tr, tr_n
 
 APP_NAME = "Kestrel"
-APP_VERSION = "1.5.31"
+APP_VERSION = "1.5.32"
 HOME = os.path.expanduser("~")
 
 # --------------------------------------------------------------------------

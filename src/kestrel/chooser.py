@@ -11,14 +11,17 @@ import os
 
 from PySide6.QtCore import QMimeDatabase, QSettings, QStandardPaths, QStorageInfo, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut, QWindow
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout, QInputDialog,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-                               QPushButton, QSplitter, QVBoxLayout)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QGridLayout, QHBoxLayout,
+                               QInputDialog, QLabel, QLineEdit, QMenu, QMessageBox, QPushButton, QSplitter,
+                               QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from .core import APP_NAME, HOME, appimage_gone, unique_dest
 from .folderview import FolderView
 from .i18n import tr
-from .icons import color_icon, icon_for
+from .delegates import SidebarDelegate
+from .icons import color_icon, icon_for, ui_icon
+from .look import T
+from .widgets import tool_button
 from . import fm1, portal, roles
 
 _MIME = QMimeDatabase()
@@ -71,34 +74,52 @@ def _first_extension(rules) -> str:
     return ""
 
 
-def places() -> list[tuple[str, str, object]]:
-    """(label, path, icon) of the places listed on the left: Kestrel's bookmarks, the user
-    folders and the mounted drives."""
-    out, seen = [], set()
+def place_groups() -> list[tuple[str, str, str, list]]:
+    """The sections of the places panel, as in the explorer's sidebar: (key, title, icon,
+    [(label, path, icon, used fraction or None)]) for the bookmarks, the user folders and the
+    drives."""
+    seen = set()
 
-    def add(label, path, icon):
-        if path and path not in seen and os.path.isdir(path):
-            seen.add(path)
-            out.append((label, path, icon))
+    def entries(items):
+        out = []
+        for label, path, icon, frac in items:
+            if path and path not in seen and os.path.isdir(path):
+                seen.add(path)
+                out.append((label, path, icon, frac))
+        return out
+
+    def used(path):
+        vol = QStorageInfo(path)
+        total = vol.bytesTotal()
+        return 1 - vol.bytesAvailable() / total if total else 0.0
     s = QSettings(APP_NAME, APP_NAME)
-    for p in s.value("bookmarks", [], list) or []:
-        add(os.path.basename(p.rstrip("/")) or p, p, icon_for(p, True))
-    add(os.path.basename(HOME) or tr("Dossier personnel"), HOME, color_icon("home"))
+    marks = entries((os.path.basename(p.rstrip("/")) or p, p, icon_for(p, True), None)
+                    for p in s.value("bookmarks", [], list) or [])
     loc = QStandardPaths.writableLocation
+    folders = [(os.path.basename(HOME) or tr("Dossier personnel"), HOME, color_icon("home"), None)]
     for label, kind in ((tr("Bureau"), QStandardPaths.DesktopLocation),
                         (tr("Téléchargements"), QStandardPaths.DownloadLocation),
                         (tr("Documents"), QStandardPaths.DocumentsLocation), (tr("Musique"), QStandardPaths.MusicLocation),
                         (tr("Images"), QStandardPaths.PicturesLocation), (tr("Vidéos"), QStandardPaths.MoviesLocation)):
         p = loc(kind)
         if p != HOME:
-            add(label, p, icon_for(p, True))
-    add(tr("Système"), "/", color_icon("drive"))
-    for vol in QStorageInfo.mountedVolumes():
+            folders.append((label, p, icon_for(p, True), None))
+    folders = entries(folders)
+    drives = [(tr("Système"), "/", color_icon("drive"), used("/"))]
+    for vol in sorted(QStorageInfo.mountedVolumes(), key=lambda v: (v.displayName() or v.rootPath()).casefold()):
         mp = vol.rootPath()
         if vol.isValid() and vol.isReady() and mp.startswith(("/run/media/", "/media/", "/mnt/")):
-            add(vol.displayName() or os.path.basename(mp), mp,
-                color_icon("usb" if mp.startswith(("/run/media", "/media")) else "hdd"))
-    return out
+            drives.append((vol.displayName() or os.path.basename(mp), mp,
+                           color_icon("usb" if mp.startswith(("/run/media", "/media")) else "hdd"), used(mp)))
+    drives = entries(drives)
+    groups = [("bookmarks", tr("Favoris"), "bookmark", marks), ("places", tr("Emplacements"), "places", folders),
+              ("storage", tr("Stockage"), "drive", drives)]
+    return [g for g in groups if g[3]]
+
+
+def places() -> list[tuple[str, str, object]]:
+    """(label, path, icon) of every place of the panel, in order."""
+    return [(label, path, icon) for _k, _t, _i, items in place_groups() for label, path, icon, _f in items]
 
 
 class FileChooserDialog(QDialog):
@@ -126,46 +147,105 @@ class FileChooserDialog(QDialog):
         self.setWindowTitle(title)
         self.setWindowIcon(QApplication.windowIcon())
 
-        # ----- left: places; right: the folder
-        self.places = QListWidget()
-        self.places.setObjectName("chooserPlaces")
-        self.places.setFrameShape(QListWidget.NoFrame)
-        for label, path, icon in places():
-            it = QListWidgetItem(icon, label)
-            it.setData(Qt.UserRole, path)
-            it.setToolTip(path)
-            self.places.addItem(it)
-        self.places.itemClicked.connect(lambda it: self.view.navigate(it.data(Qt.UserRole)))
+        # ----- left: the places, drawn as the explorer's sidebar; right: the folder
+        self.places = QTreeWidget()
+        self.places.setObjectName("sidebar")
+        self.places.setHeaderHidden(True)
+        self.places.setRootIsDecorated(False)
+        self.places.setIndentation(0)
+        self.places.setMouseTracking(True)
+        self.places.setItemDelegate(SidebarDelegate(self.places))
+        self.places.setFocusPolicy(Qt.NoFocus)
+        self.places.setExpandsOnDoubleClick(False)
+        D = SidebarDelegate
+        for key, title, icon, items in place_groups():
+            sec = QTreeWidgetItem([title])
+            sec.setData(0, D.KIND, "section")
+            sec.setData(0, D.PATH, key)
+            sec.setIcon(0, ui_icon(icon, T["dim"]))
+            sec.setFlags(Qt.ItemIsEnabled)
+            self.places.addTopLevelItem(sec)
+            for label, path, ic, frac in items:
+                it = QTreeWidgetItem([label])
+                it.setData(0, D.KIND, "place")
+                it.setData(0, D.PATH, path)
+                it.setToolTip(0, path)
+                it.setIcon(0, ic)
+                if frac is not None:
+                    it.setData(0, D.FRACTION, frac)
+                sec.addChild(it)
+            sec.setExpanded(True)
+        self.places.itemClicked.connect(self._place_clicked)
+        side = QWidget()
+        side.setObjectName("sidebarBox")
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(0, 8, 0, 0)
+        sl.addWidget(self.places)
+        side.setMinimumWidth(170)
 
         start = self._start_folder()
         self.view = FolderView(start, self.settings)
         self.view.file_opener = self._files_activated
         self.view.selectionChanged.connect(self._selection_changed)
-        self.view.pathChanged.connect(lambda _p: self._update_ok())
+        self.view.pathChanged.connect(self._path_changed)
         self.view.contextRequested.connect(self._context_menu)
         self.view.menuRequested.connect(lambda b: self._context_menu(None, b.mapToGlobal(b.rect().bottomLeft())))
+        # the tab's lock and bookmark make no sense here: a new folder button in their place
+        bar = self.view.b_book.parentWidget().layout()
+        self.b_new = tool_button("folder-plus", tr("Nouveau dossier") + " (Ctrl+Shift+N)", self._new_folder)
+        bar.insertWidget(bar.indexOf(self.view.b_book) + 1, self.b_new)
         for b in (self.view.b_lock, self.view.b_book):
             b.hide()
         split = QSplitter()
-        split.addWidget(self.places)
+        split.setHandleWidth(1)
+        split.addWidget(side)
         split.addWidget(self.view)
         split.setStretchFactor(1, 1)
-        split.setSizes([180, 720])
+        split.setCollapsible(1, False)
+        split.setSizes([220, 900])
 
-        # ----- bottom: name (save), type filter, application choices, buttons
-        bottom = QVBoxLayout()
-        bottom.setContentsMargins(10, 6, 10, 10)
-        row = QHBoxLayout()
+        # ----- bottom, a grid as in KDE's dialogs: the name (or the folder) with the main button
+        # at its right, the type with Cancel at its right; the application's options below
+        foot = QWidget()
+        foot.setObjectName("chooserFoot")
+        grid = QGridLayout(foot)
+        grid.setContentsMargins(14, 10, 14, 12)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(8)
         self.name = QLineEdit()
-        self.name.setPlaceholderText(tr("Nom du fichier"))
+        self.name.setClearButtonEnabled(True)
         if r.save and not r.save_files:
-            row.addWidget(QLabel(tr("Nom :")))
-            name = r.current_name or os.path.basename(r.current_file)
-            self.name.setText(name)
-            self.name.textChanged.connect(self._update_ok)
-            self.name.returnPressed.connect(self._accept)
-            row.addWidget(self.name, 1)
+            name_label = tr("Nom :")
+            self.name.setText(r.current_name or os.path.basename(r.current_file))
             QTimer.singleShot(0, lambda: self._select_stem())
+        elif r.directory:
+            name_label = tr("Dossier :")
+            self.name.setReadOnly(True)
+            self.name.setClearButtonEnabled(False)
+        else:
+            name_label = tr("Fichier :")
+            self.name.setPlaceholderText(tr("Choisissez un fichier, ou tapez son nom"))
+        self.name.textEdited.connect(self._update_ok)
+        self.name.returnPressed.connect(self._accept)
+        if r.accept_label:
+            ok_text = r.accept_label.replace("_", "&")   # GTK mnemonics use "_"
+        elif r.save:
+            ok_text = tr("Enregistrer")
+        elif r.directory:
+            ok_text = tr("Choisir ce dossier")
+        else:
+            ok_text = tr("Ouvrir")
+        self.ok = QPushButton(ok_text)
+        self.ok.setDefault(True)
+        self.ok.clicked.connect(self._accept)
+        cancel = QPushButton(tr("Annuler"))
+        cancel.clicked.connect(self.reject)
+        width = max(110, self.ok.sizeHint().width(), cancel.sizeHint().width())
+        for b in (self.ok, cancel):
+            b.setMinimumWidth(width)
+        grid.addWidget(QLabel(name_label), 0, 0, Qt.AlignRight)
+        grid.addWidget(self.name, 0, 1)
+        grid.addWidget(self.ok, 0, 2)
         self.filters = QComboBox()
         if r.filters:
             for label, rules in r.filters:
@@ -178,15 +258,14 @@ class FileChooserDialog(QDialog):
                         break
             self.filters.setCurrentIndex(idx)
             self.filters.currentIndexChanged.connect(self._filter_changed)
-            if not r.save or r.save_files:
-                row.addStretch(1)
-            row.addWidget(QLabel(tr("Type :")))
-            row.addWidget(self.filters)
-        if row.count():
-            bottom.addLayout(row)
+            grid.addWidget(QLabel(tr("Type :")), 1, 0, Qt.AlignRight)
+            grid.addWidget(self.filters, 1, 1)
+        grid.addWidget(cancel, 1, 2)
+        grid.setColumnStretch(1, 1)
         self.choice_widgets = []
         if r.choices:
             crow = QHBoxLayout()
+            crow.setSpacing(10)
             for cid, label, options, default in r.choices:
                 if options:
                     crow.addWidget(QLabel(label))
@@ -203,34 +282,13 @@ class FileChooserDialog(QDialog):
                     crow.addWidget(chk)
                     self.choice_widgets.append((cid, chk))
             crow.addStretch(1)
-            bottom.addLayout(crow)
-        brow = QHBoxLayout()
-        self.b_new = QPushButton(color_icon("folder"), tr("Nouveau dossier"))
-        self.b_new.clicked.connect(self._new_folder)
-        brow.addWidget(self.b_new)
-        brow.addStretch(1)
-        cancel = QPushButton(tr("Annuler"))
-        cancel.clicked.connect(self.reject)
-        if r.accept_label:
-            ok_text = r.accept_label.replace("_", "&")   # GTK mnemonics use "_"
-        elif r.save:
-            ok_text = tr("Enregistrer")
-        elif r.directory:
-            ok_text = tr("Choisir ce dossier")
-        else:
-            ok_text = tr("Ouvrir")
-        self.ok = QPushButton(ok_text)
-        self.ok.setDefault(True)
-        self.ok.clicked.connect(self._accept)
-        brow.addWidget(cancel)
-        brow.addWidget(self.ok)
-        bottom.addLayout(brow)
+            grid.addLayout(crow, 2, 1, 1, 2)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(split, 1)
-        lay.addLayout(bottom)
+        lay.addWidget(foot)
 
         for keys, slot in ((QKeySequence.Back, self.view.back), (QKeySequence.Forward, self.view.forward),
                            ("Alt+Up", self.view.up), ("Ctrl+H", self._toggle_hidden),
@@ -242,8 +300,8 @@ class FileChooserDialog(QDialog):
         if hasattr(geo, "size") or isinstance(geo, (bytes, bytearray)):
             self.restoreGeometry(geo)
         else:
-            self.resize(960, 600)
-        self._update_ok()
+            self.resize(1000, 640)
+        self._path_changed(self.view.current)
 
     # ----- start
     def _start_folder(self) -> str:
@@ -297,9 +355,50 @@ class FileChooserDialog(QDialog):
     def _selection_changed(self):
         r = self.request
         dirs, files = self._selected()
-        if r.save and not r.save_files and len(files) == 1:
-            self.name.setText(os.path.basename(files[0]))
+        if r.save and not r.save_files:
+            if len(files) == 1:
+                self.name.setText(os.path.basename(files[0]))
+        elif r.directory:
+            self._show_folder()
+        else:   # "Open": the chosen files' names, as KDE's dialog shows them
+            names = [os.path.basename(f) for f in files]
+            self.name.setText(names[0] if len(names) == 1 else " ".join(f'"{n}"' for n in names))
         self._update_ok()
+
+    def _path_changed(self, path):
+        """Another folder: its place lit in the panel, the folder field (directory mode)."""
+        if self.request.directory:
+            self._show_folder()
+        elif not (self.request.save and not self.request.save_files):
+            self.name.clear()
+        best, best_len = None, -1
+        for i in range(self.places.topLevelItemCount()):
+            sec = self.places.topLevelItem(i)
+            for j in range(sec.childCount()):
+                it = sec.child(j)
+                p = it.data(0, SidebarDelegate.PATH)
+                if (path == p or path.startswith(p.rstrip("/") + "/")) and len(p) > best_len:
+                    best, best_len = it, len(p)
+        self.places.setCurrentItem(best) if best is not None else self.places.clearSelection()
+        self._update_ok()
+
+    def _show_folder(self):
+        dirs, _files = self._selected()
+        self.name.setText(os.path.basename(dirs[0]) if len(dirs) == 1
+                          else os.path.basename(self.view.current.rstrip("/")) or self.view.current)
+
+    def _place_clicked(self, item):
+        if item.data(0, SidebarDelegate.KIND) == "section":
+            item.setExpanded(not item.isExpanded())
+        else:
+            self.view.navigate(item.data(0, SidebarDelegate.PATH))
+
+    def _typed(self) -> str:
+        """The path typed in the "Open" name field ("" if nothing or a selection's names)."""
+        text = os.path.expanduser(self.name.text().strip())
+        if not text or text.startswith('"'):
+            return ""
+        return text if os.path.isabs(text) else os.path.join(self.view.current, text)
 
     def _update_ok(self, *_):
         r = self.request
@@ -309,7 +408,7 @@ class FileChooserDialog(QDialog):
         elif r.directory:
             ok = bool(self.view.current)
         else:
-            ok = bool(files) or len(dirs) == 1
+            ok = bool(files) or len(dirs) == 1 or bool(self._typed())
         self.ok.setEnabled(ok)
 
     # ----- actions
@@ -380,6 +479,14 @@ class FileChooserDialog(QDialog):
             self._finish(files if r.multiple else files[:1])
         elif len(dirs) == 1:   # "Open" on a folder: go into it
             self.view.navigate(dirs[0])
+        elif self._typed():   # a name or a path typed
+            target = self._typed()
+            if os.path.isdir(target):
+                self.view.navigate(target)
+            elif os.path.isfile(target):
+                self._finish([target])
+            else:
+                QMessageBox.warning(self, APP_NAME, tr("« {path} » n'existe pas.", path=target))
 
     def _confirm_replace(self, paths: list[str]) -> bool:
         if len(paths) == 1:

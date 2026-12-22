@@ -171,7 +171,7 @@ class DesktopMixin:
         drop it (at uninstall); the roles then follow that choice (roles.py)."""
         cmd, env = self.launch_command()
         problem = fm1.set_default(on, cmd, env)
-        on = roles.apply(self.settings, cmd, env)
+        on = roles.apply(self.settings, cmd, env, unset=on)
         if not on:
             fm1.unregister()
             return
