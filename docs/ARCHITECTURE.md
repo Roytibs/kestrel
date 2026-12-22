@@ -40,6 +40,7 @@ modules by part, without behaviour changes:
 | `fileactions.py` | `FileActionsMixin`: clipboard, file operations, new items, archives, devices |
 | `desktop.py` | `DesktopMixin`: launching Kestrel again (new window, restart), install, being the default file manager |
 | `fm1.py` | the `org.freedesktop.FileManager1` D-Bus object, its activation file and the folder association |
+| `instance.py` | one window for folders opened from outside: each Kestrel serves `org.kestrel.Kestrel` (queued on the session bus); a launch with folders or files asks the owner to open them in new tabs and quits; `--new-window` and `--no-session` skip it |
 | `trash.py` | the freedesktop trash: the home trash and the other drives' (`.Trash-<uid>`), `.trashinfo` records (original path, deletion date), restore, empty; DirModel merges the other trashes into the home trash's view |
 | `roles.py` | the desktop roles (FileManager1 + file chooser) follow the file manager chosen in the desktop's settings, read from `mimeapps.list`; `kestrel --sync-roles` and the systemd user watch `kestrel-roles.path` that runs it |
 | `portal.py` | the `org.freedesktop.impl.portal.FileChooser` backend: `PortalServer` (bus name, calls → `Request` objects, replies) and the portal configuration (`kestrel.portal`, `<desktop>-portals.conf`, activation file with its self-healing check) |

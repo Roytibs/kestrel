@@ -132,6 +132,7 @@ src/kestrel/        the application (Python package)
   fileactions.py    clipboard, file operations, archives, devices (mixin of the main window)
   desktop.py        new window, restart, install, default file manager (mixin of the main window)
   fm1.py            the org.freedesktop.FileManager1 D-Bus service (Firefox's "Show in folder")
+  instance.py       kestrel FOLDER while Kestrel runs: a new tab in its window (session bus)
   trash.py          the trash: every drive's trash, original paths, restore, empty
   roles.py          the desktop roles follow the desktop's choice of file manager (systemd watch)
   portal.py         the file chooser portal backend (D-Bus side, portal configuration)

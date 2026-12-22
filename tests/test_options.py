@@ -5,7 +5,8 @@ os.environ.setdefault("KESTREL_LANG", "fr")   # the checks read French texts
 os.environ["KESTREL_NO_PORTAL_RESTART"] = "1"   # runs in the user's session: leave its portal alone
 tmp = tempfile.mkdtemp()
 os.environ.update(HOME=tmp, XDG_CONFIG_HOME=tmp + "/.config", XDG_CACHE_HOME=tmp + "/.cache", KESTREL_INDEX_ROOTS=tmp,
-                  XDG_DATA_HOME=tmp + "/share", KESTREL_FM1_SERVICE=f"org.kestrel.Test.FM{os.getpid()}")
+                  XDG_DATA_HOME=tmp + "/share", KESTREL_FM1_SERVICE=f"org.kestrel.Test.FM{os.getpid()}",
+                  KESTREL_SERVICE=f"org.kestrel.Test.K{os.getpid()}")
 os.makedirs(os.path.join(tmp, "A"))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 from PySide6.QtWidgets import QApplication, QCheckBox, QRadioButton
@@ -653,5 +654,26 @@ if not _had:
 os.makedirs(os.path.join(_qc.cache_root(), "some-appimage"), exist_ok=True)
 K.uninstall()
 check("désinstallation : copie de Qt retirée", not os.path.exists(_qc.cache_root()))
+# kestrel FOLDER while Kestrel runs: a new tab in its window, the second launch quits
+from kestrel import instance as _inst
+if _inst.QDBusConnection.sessionBus().isConnected():
+    check("instance : service servi", _inst.serve(lambda f, fi, t: K._open_from_outside(w, f, fi, t)))
+    OUT = os.path.join(tmp, "dehors"); os.makedirs(OUT, exist_ok=True); open(os.path.join(OUT, "x.txt"), "w").close()
+    _n0 = w.active_pane.bar.count()
+    _src = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src")
+    _p = _sp.Popen([sys.executable, "-P", "-m", "kestrel", OUT], env=dict(os.environ, PYTHONPATH=_src),
+                   stdout=_sp.DEVNULL, stderr=_sp.PIPE)
+    _t0 = time.time()
+    while _p.poll() is None and time.time() - _t0 < 20:
+        wait(50)
+    wait(300)
+    check(f"instance : second lancement terminé ({_p.returncode}, {time.time() - _t0:.1f} s)",
+          _p.returncode == 0)
+    check("instance : dossier ouvert dans un nouvel onglet de la fenêtre",
+          w.active_pane.bar.count() == _n0 + 1 and w.view().current == OUT)
+    check("instance : fichier transmis inexistant ignoré",
+          not _inst.KestrelService(lambda *a: None).Open([os.path.join(tmp, "absent")], ""))
+else:
+    print("--   pas de bus de session : ouverture dans la fenêtre existante non testée")
 print("\nTOUS LES TESTS OK" if not fails else f"\nÉCHEC ({len(fails)})")
 sys.stdout.flush(); os._exit(0 if not fails else 1)

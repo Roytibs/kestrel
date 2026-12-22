@@ -16,7 +16,7 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QIcon, QKeySeq
 from PySide6.QtWidgets import (QApplication, QMainWindow, QMessageBox, QScrollBar,
                                QSplitter, QVBoxLayout, QWidget)
 
-from . import devices, fm1, portal, qtcache, roles
+from . import devices, fm1, instance, portal, qtcache, roles
 from .core import (APP_NAME, APP_VERSION, HOME, appimage_gone, FileIndex, install, is_installed,
                    pretty_path, uninstall)
 from . import i18n, look
@@ -221,6 +221,7 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
         """Sync window buttons and frame styling on maximize/restore; on activation, take the
         theme another Kestrel window (another process) may have switched to."""
         if ev.type() == QEvent.ActivationChange and self.isActiveWindow():
+            MainWindow._last_active = self   # the window folders opened from outside go to
             self.settings.sync()
             dark = self.settings.value("dark", True, bool)
             if bool(look.T.get("dark")) != dark:
@@ -1006,11 +1007,26 @@ def main():
         return
     if "--help" in sys.argv or "-h" in sys.argv:
         print(tr("{app} {version} — explorateur de fichiers\n\n"
-                 "Usage : kestrel [DOSSIER…]\n"
+                 "Usage : kestrel [DOSSIER…]   (dans la fenêtre Kestrel déjà ouverte, s'il y en a une)\n"
+                 "  --new-window       ouvrir une nouvelle fenêtre\n"
                  "  --install          installer dans ~/.local (menu des applications + commande kestrel)\n"
                  "  --install-default  idem, et définir Kestrel comme explorateur par défaut\n"
                  "  --uninstall        désinstaller\n  --version", app=APP_NAME, version=APP_VERSION))
         return
+    paths, files = [], []   # folders to open; files, shown selected in their folder
+    for a in [a for a in sys.argv[1:] if not a.startswith("-")]:
+        if a.startswith("file:"):   # file:///…, file://localhost/…, file:/…
+            a = fm1.to_path(a) or a
+        a = os.path.abspath(os.path.expanduser(a))
+        if os.path.isdir(a):
+            paths.append(a)
+        elif os.path.lexists(a):
+            files.append(a)
+    dbus_started = "--dbus-service" in sys.argv
+    if ((paths or files) and not dbus_started and "--portal" not in sys.argv
+            and not any(f in sys.argv for f in instance.NEW_WINDOW_FLAGS)
+            and instance.forward(paths, files)):
+        return   # opened in the Kestrel window already there (instance.py)
     if "--portal" not in sys.argv:
         devices.prefetch()   # lsblk runs while Qt starts; the sidebar lists the drives
     # les tâches de fond (index, tailles, recherche) rendent la main plus souvent à l'interface
@@ -1049,15 +1065,6 @@ def main():
             portal.heal()
             raise
         sys.exit(code)
-    paths, files = [], []   # folders to open; files, shown selected in their folder
-    for a in [a for a in sys.argv[1:] if not a.startswith("-")]:
-        if a.startswith("file:"):   # file:///…, file://localhost/…, file:/…
-            a = fm1.to_path(a) or a
-        a = os.path.abspath(os.path.expanduser(a))
-        if os.path.isdir(a):
-            paths.append(a)
-        elif os.path.lexists(a):
-            files.append(a)
     dbus_started = "--dbus-service" in sys.argv
     if dbus_started:
         # started by the session bus for a FileManager1 request: no window until it arrives
@@ -1069,8 +1076,20 @@ def main():
         if files:
             w.show_paths(files)
     desktop_roles(app, w, settings, dbus_started)
+    instance.serve(lambda folders, files, token: _open_from_outside(w, folders, files, token))
     qtcache.fill_later()   # AppImage: copy Qt out of it for the next starts (once)
     sys.exit(app.exec())
+
+
+def _open_from_outside(first, folders, files, token):
+    """``kestrel FOLDER`` started while this Kestrel runs: new tabs in its last active window."""
+    wins = [x for x in QApplication.topLevelWidgets() if isinstance(x, MainWindow) and x.isVisible()]
+    last = getattr(MainWindow, "_last_active", None)
+    target = last if last in wins else (wins[-1] if wins else first)
+    if folders:
+        target.show_paths(folders, reveal=False, startup_id=token)
+    if files:
+        target.show_paths(files, startup_id=token)
 
 
 def _watch_roles(app, w, settings, dbus_started):

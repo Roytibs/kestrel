@@ -4,7 +4,15 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
-## 1.5.34 — 2026-12-22
+## 1.5.35 — 2026-12-22
+### Improved
+- **Folders opened from outside go to the Kestrel window already open.** `kestrel FOLDER` (a
+  terminal, a script, another application, a file manager action) while Kestrel runs opens
+  FOLDER in a new tab of its last active window, and a file shown selected in its folder,
+  instead of a second window; the second launch quits at once. `--new-window` starts a window
+  of its own, as "Ouvrir dans une nouvelle fenêtre" does. Each Kestrel serves
+  `org.kestrel.Kestrel` on the session bus (instance.py).
+
 ### Added
 - **A complete trash.** The trash (sidebar → Corbeille) shows the items of every trash at once:
   yours and the other drives' (`.Trash-<uid>` at their top, where items deleted there go), with

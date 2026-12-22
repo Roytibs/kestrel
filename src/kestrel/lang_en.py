@@ -512,7 +512,7 @@ CATALOG = {
     "Vous n'êtes pas le propriétaire : les droits ne peuvent pas être modifiés.": 'You are not the owner: the permissions cannot be changed.',
     'Vue scindée': 'Split view',
     'vue scindée': 'split view',
-    '{app} {version} — explorateur de fichiers\n\nUsage : kestrel [DOSSIER…]\n  --install          installer dans ~/.local (menu des applications + commande kestrel)\n  --install-default  idem, et définir Kestrel comme explorateur par défaut\n  --uninstall        désinstaller\n  --version': '{app} {version} — file manager\n\nUsage: kestrel [FOLDER…]\n  --install          install into ~/.local (applications menu + kestrel command)\n  --install-default  same, and make Kestrel the default file manager\n  --uninstall        uninstall\n  --version',
+    "{app} {version} — explorateur de fichiers\n\nUsage : kestrel [DOSSIER…]   (dans la fenêtre Kestrel déjà ouverte, s'il y en a une)\n  --new-window       ouvrir une nouvelle fenêtre\n  --install          installer dans ~/.local (menu des applications + commande kestrel)\n  --install-default  idem, et définir Kestrel comme explorateur par défaut\n  --uninstall        désinstaller\n  --version": '{app} {version} — file manager\n\nUsage: kestrel [FOLDER…]   (in the Kestrel window already open, if any)\n  --new-window       open a new window\n  --install          install into ~/.local (applications menu + kestrel command)\n  --install-default  same, and make Kestrel the default file manager\n  --uninstall        uninstall\n  --version',
     '{channels} canaux': '{channels} channels',
     '{count} fichier': '{count} file',
     '{count} fichiers': '{count} files',

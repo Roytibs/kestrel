@@ -101,7 +101,7 @@ class DesktopMixin:
 
     def open_in_window(self, path: str):
         """Open path in a new Kestrel process without session restore."""
-        self._start_kestrel(["--no-session", path])
+        self._start_kestrel(["--new-window", "--no-session", path])
 
     def restart(self):
         """Close this window (saving its session) and start Kestrel again: used to apply the

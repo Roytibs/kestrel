@@ -11,6 +11,8 @@ PYTHON=${PYTHON:-python3}
 export QT_QPA_PLATFORM=offscreen
 # the suites run in the user's session: never restart its desktop portal
 export KESTREL_NO_PORTAL_RESTART=1
+# nor talk to the user's running Kestrel (folders opened from outside, instance.py)
+export KESTREL_SERVICE="org.kestrel.Test.K$$"
 SUITES="test_i18n test_english test_app test_dirmodel test_tree test_fileops test_behaviour test_previews_search test_shortcuts test_options"
 failed=""
 for t in $SUITES; do

@@ -238,7 +238,6 @@ check("supprimé de la corbeille avec son .trashinfo", not os.listdir(TR + "/fil
 # 10. the trash: every drive's trash in one view, original names and folders, restore, empty
 from kestrel import trash as _trash
 from PySide6.QtCore import QModelIndex
-from datetime import datetime as _dt
 HT = _trash.home_trash(); shutil.rmtree(HT, ignore_errors=True)
 DRIVE = os.path.join(other, "drive")   # another drive's top folder (its trash: .Trash-<uid>)
 DT = os.path.join(DRIVE, ".Trash-" + str(os.getuid()))
