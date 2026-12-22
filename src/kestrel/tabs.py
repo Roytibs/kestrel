@@ -239,6 +239,8 @@ class Pane(QWidget):
         v.lockChanged.connect(lambda on, v=v: self._lock_changed(v, on))
         v.contextRequested.connect(lambda view, pos, v=v: self.win.context_menu(v, view, pos))
         v.dropRequested.connect(self.win.run_op)
+        v.restoreRequested.connect(self.win.restore_trash)
+        v.emptyTrashRequested.connect(self.win.empty_trash)
         v.set_bookmarked(v.current in self.win.bookmarks)
         if focus:
             self.bar.setCurrentIndex(i)

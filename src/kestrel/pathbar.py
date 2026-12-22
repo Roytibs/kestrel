@@ -48,6 +48,9 @@ class PathBar(QStackedWidget):
 
     def segments(self, path: str):
         """Split a path into (label, path) crumbs, rooted at home or at the computer root."""
+        from . import trash
+        if trash.is_trash_view(path):
+            return [(tr("Corbeille"), path)]
         if path == HOME or path.startswith(HOME + "/"):
             segs = [(os.path.basename(HOME) or tr("Dossier personnel"), HOME)]
             rest = path[len(HOME):].strip("/")

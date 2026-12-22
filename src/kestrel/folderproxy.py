@@ -6,7 +6,7 @@ from PySide6.QtCore import QSortFilterProxyModel, Qt
 from PySide6.QtGui import QColor
 
 from .core import fuzzy_score, human_size
-from .i18n import date_format, tr, tr_n
+from .i18n import date_format, date_strftime, tr, tr_n
 from .look import T, icon_for, services
 
 
@@ -17,6 +17,8 @@ class FolderProxy(QSortFilterProxyModel):
     """Sort/filter proxy for a folder view: folders first (optional), natural sort,
     fuzzy name filter, folder sizes/counts from the stats service, and a per-role data cache."""
     HEADERS = (tr("Nom"), tr("Taille"), tr("Type"), tr("Modifié le"), tr("Créé le"), tr("Dossiers"), tr("Fichiers"))
+    # in the trash: where the items came from and when they were deleted
+    TRASH_HEADERS = {2: tr("Emplacement d'origine"), 4: tr("Supprimé le")}
 
     def __init__(self, parent=None):
         """Set up the filter state and clear the data cache on any model change."""
@@ -129,6 +131,8 @@ class FolderProxy(QSortFilterProxyModel):
         """Return the column titles and right-align numeric columns."""
         if orientation == Qt.Horizontal and section < 7:
             if role == Qt.DisplayRole:
+                if section in self.TRASH_HEADERS and getattr(self.sourceModel(), "trash_view", False):
+                    return self.TRASH_HEADERS[section]
                 return self.HEADERS[section]
             if role == Qt.TextAlignmentRole and section in (1, 5, 6):
                 return int(Qt.AlignRight | Qt.AlignVCenter)
@@ -140,7 +144,11 @@ class FolderProxy(QSortFilterProxyModel):
         if role == Qt.DecorationRole and col == 0:
             src = self.sourceModel()
             info = src.fileInfo(self.mapToSource(index))
-            return icon_for(info.absoluteFilePath(), info.isDir(), info.isSymLink())
+            path = info.absoluteFilePath()
+            if src.trash_view and not info.isDir():   # "photo.jpg.2" in the trash: a photo's icon
+                from . import trash
+                path = trash.display_name(path)
+            return icon_for(path, info.isDir(), info.isSymLink())
         if role == Qt.DisplayRole and col > 0:
             src = self.sourceModel()
             si = self.mapToSource(index).siblingAtColumn(0)
@@ -149,12 +157,16 @@ class FolderProxy(QSortFilterProxyModel):
                     return self.dir_size_text(src.filePath(si))
                 return human_size(src.size(si))
             if col == 2:
-                if src.isDir(si):
-                    return tr("Dossier")
-                return super().data(index, role)
+                if src.trash_view or not src.isDir(si):
+                    return super().data(index, role)
+                return tr("Dossier")
             if col == 3:
                 dt = src.lastModified(si)
                 return dt.toString(date_format()) if dt.isValid() else ""
+            if col == 4 and src.trash_view:
+                from . import trash
+                when = trash.deletion_time(src.filePath(si))
+                return when.strftime(date_strftime()) if when else "--"
             if col == 4:
                 bt = src.fileInfo(si).birthTime()
                 return bt.toString(date_format()) if bt.isValid() else "--"
@@ -207,4 +219,6 @@ class FolderProxy(QSortFilterProxyModel):
             return False
         if not self.pattern:
             return True
-        return fuzzy_score(self.pattern, src.fileName(idx)) >= 0
+        name = src.data(idx) if src.trash_view else src.fileName(idx)   # the original name in the trash
+        return fuzzy_score(self.pattern, name) >= 0
+

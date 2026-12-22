@@ -136,13 +136,18 @@ class Sidebar(QWidget):
             if p and p != HOME and os.path.isdir(p):
                 self._entry(pl, label, p, icon_for(p, True))
         self._entry(pl, os.path.basename(HOME) or tr("Dossier personnel"), HOME, color_icon("home"))
-        trash = os.path.join(HOME, ".local/share/Trash/files")
+        from . import trash as _trash
+        trash = _trash.home_files()
         if os.path.isdir(trash):
             self._trash_item = self._entry(pl, tr("Corbeille"), trash, look.trash_icon())
-            # icône vide / pleine tenue à jour
+            # empty / full icon kept up to date, the other drives' trashes included
+            folders = [trash] + _trash.extra_folders(trash)
             if getattr(self, "_trash_watch", None) is None:
-                self._trash_watch = QFileSystemWatcher([trash], self)
+                self._trash_watch = QFileSystemWatcher(self)
                 self._trash_watch.directoryChanged.connect(self._update_trash_icon)
+            missing = [f for f in folders if f not in self._trash_watch.directories()]
+            if missing:
+                self._trash_watch.addPaths(missing)
         # ordre d'affichage : Récents, Favoris, Stockage, Emplacements
         hidden_secs = set(self.win.settings.value("hiddenSections", [], list) or [])
         for i in range(self.tree.topLevelItemCount()):
@@ -244,6 +249,10 @@ class Sidebar(QWidget):
             it = self._entry(rec, label, p, icon_for(p, True))
             it.setToolTip(0, pretty_path(p))
 
+    def refresh_trash(self):
+        """The trash changed (restored, emptied): its icon again."""
+        self._update_trash_icon()
+
     def _update_trash_icon(self, *_):
         """Update the trash icon (empty / full)."""
         it = getattr(self, "_trash_item", None)
@@ -337,6 +346,11 @@ class Sidebar(QWidget):
                 pa.setEnabled(bool(pm))
                 if not pm:
                     pa.setText(tr("Gestionnaire de partitions (non installé : partitionmanager)"))
+                m.addSeparator()
+            from . import trash as _trash
+            if _trash.is_trash_view(p):
+                ea = m.addAction(ui_icon("trash"), tr("Vider la corbeille"), w.empty_trash)
+                ea.setEnabled(not _trash.is_empty())
                 m.addSeparator()
             if mounted:
                 m.addAction(ui_icon("tab"), tr("Ouvrir dans un nouvel onglet"), lambda: self.navigate.emit(p, True))

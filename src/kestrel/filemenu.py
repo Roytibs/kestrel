@@ -74,6 +74,10 @@ class FileMenuMixin:
             return [a["props"]]
         all_dirs = all(os.path.isdir(p) for p in paths)
         T_ = lambda *args, **kw: self._tmp(holder, *args, **kw)  # noqa: E731
+        from . import trash
+        if v.model.trash_view and all(trash.info_file(p) for p in paths):
+            # trashed items: put back, open to look, copy out, or delete for good
+            return [a["restore"], None, a["open"], a["copy"], a["copypath"], None, a["delete"], None, a["props"]]
         items = []
         if all_dirs:
             items += [a["open"], a["opentab"],

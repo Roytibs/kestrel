@@ -4,7 +4,19 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
-## 1.5.33 — 2026-12-22
+## 1.5.34 — 2026-12-22
+### Added
+- **A complete trash.** The trash (sidebar → Corbeille) shows the items of every trash at once:
+  yours and the other drives' (`.Trash-<uid>` at their top, where items deleted there go), with
+  their original names (two "photo.jpg" stored as "photo.jpg" and "photo.jpg.2" both read
+  "photo.jpg"), where they came from and when they were deleted (Emplacement d'origine, Supprimé
+  le). A bar above the list counts them and offers **Restaurer** (back where they came from; a
+  name taken meanwhile gets another one, a deleted folder is recreated) and **Vider la
+  corbeille** (every drive, after confirmation; records left without their item go too). The
+  context menu of trashed items starts with Restaurer; right-clicking the sidebar's Corbeille
+  offers to empty it. Its icon is full when any trash holds something. Trashed items cannot be
+  renamed and nothing can be dropped into the trash.
+
 ### Improved
 - **Updates through an AppImage manager**: the AppImage's menu entry carries its version
   (X-AppImage-Version), so Shelly and the like show it and compare it with the latest GitHub

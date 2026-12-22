@@ -11,10 +11,10 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBo
                                QMessageBox, QProgressDialog)
 
 from .core import (APP_NAME, HOME, BatchRenameDialog, clean_env, FileOpWorker, OpBridge,
-                   open_terminal, trash_info, unique_dest)
+                   open_terminal, pretty_path, trash_info, unique_dest)
 from .i18n import tr, tr_n
 from .opdialog import FileOpDialog
-from . import archive, devices
+from . import archive, devices, trash as _trash
 from .look import services
 
 
@@ -377,6 +377,7 @@ class FileActionsMixin:
                 if done > 0:
                     self.toast(tr_n(done, "{n} élément mis à la corbeille", "{n} éléments mis à la corbeille"))
             elif op == "delete":
+                _trash.clean_orphans()   # emptied from the trash: no record left behind
                 if not worker.cancelled and not errors:
                     self.toast(tr_n(len(paths), "{n} élément supprimé", "{n} éléments supprimés"))
             elif worker.cancelled:
@@ -407,13 +408,49 @@ class FileActionsMixin:
         if not paths:
             return
         if len(paths) == 1:
-            msg = tr("Supprimer définitivement {name} ?\nCette action est irréversible.", name=os.path.basename(paths[0]))
+            msg = tr("Supprimer définitivement {name} ?\nCette action est irréversible.",
+                     name=_trash.display_name(paths[0]))
         else:
             msg = tr("Supprimer définitivement ces {n} éléments ?\nCette action est irréversible.", n=len(paths))
         r = QMessageBox.warning(self, APP_NAME, msg,
                                 QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
         if r == QMessageBox.Yes:
             self.run_op("delete", paths)
+
+    def restore_trash(self, paths: list[str] | None = None):
+        """Put trashed items (the selection by default) back where they came from."""
+        paths = [p for p in (paths if paths is not None else self.view().selected_paths()) if _trash.info_file(p)]
+        if not paths:
+            return
+        origs = {p: _trash.original_path(p) for p in paths}   # read before: restoring drops the record
+        done, failed = _trash.restore(paths)
+        renamed = [(p, d) for p, d in done if d != origs[p]]
+        if failed:
+            QMessageBox.warning(self, APP_NAME, tr("Restauration impossible :") + "\n\n" + "\n".join(
+                f"{os.path.basename(p)} : {tr('emplacement d’origine inconnu') if why == 'no-info' else why}"
+                for p, why in failed[:20]))
+        if done:
+            msg = tr_n(len(done), "{n} élément restauré", "{n} éléments restaurés")
+            if len(done) == 1:
+                msg = tr("« {name} » restauré dans {folder}", name=os.path.basename(done[0][1]),
+                         folder=pretty_path(os.path.dirname(done[0][1])))
+            if renamed:
+                msg += " · " + tr_n(len(renamed), "{n} renommé, le nom était pris", "{n} renommés, les noms étaient pris")
+            self.toast(msg)
+        self.sidebar.refresh_trash()
+
+    def empty_trash(self):
+        """Delete everything in every trash (all drives), after confirmation."""
+        items = _trash.items()
+        if not items:
+            self.toast(tr("La corbeille est déjà vide"))
+            return
+        r = QMessageBox.warning(self, APP_NAME, tr_n(
+            len(items), "Vider la corbeille ?\nSon élément sera supprimé définitivement.",
+            "Vider la corbeille ?\nSes {n} éléments, sur tous les disques, seront supprimés définitivement."),
+            QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+        if r == QMessageBox.Yes:
+            self.run_op("delete", items)
 
     def rename(self):
         """Rename the current item inline, or batch-rename a multiple selection."""

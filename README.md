@@ -45,7 +45,8 @@ Options → General.
 - **Properties dialog.** Permissions, checksums (MD5 to SHA-512), media details, and choice of
   the default application per file type.
 - **Tags** stored in the `user.xdg.tags` extended attribute, compatible with KDE.
-- **Freedesktop integration.** Shared thumbnail cache, `mimeapps.list`, trash, and self-install
+- **Freedesktop integration.** Shared thumbnail cache, `mimeapps.list`, the trash (every drive's,
+  with restore and empty), and self-install
   as a desktop application. Chosen as the **default file manager** in the desktop's settings
   (KDE's Default Applications…), Kestrel also handles Firefox's "Show in folder" and becomes the
   **file chooser of other applications**: "Open…" and "Save as…" of the applications that use
@@ -131,6 +132,7 @@ src/kestrel/        the application (Python package)
   fileactions.py    clipboard, file operations, archives, devices (mixin of the main window)
   desktop.py        new window, restart, install, default file manager (mixin of the main window)
   fm1.py            the org.freedesktop.FileManager1 D-Bus service (Firefox's "Show in folder")
+  trash.py          the trash: every drive's trash, original paths, restore, empty
   roles.py          the desktop roles follow the desktop's choice of file manager (systemd watch)
   portal.py         the file chooser portal backend (D-Bus side, portal configuration)
   chooser.py        the file chooser dialog served to other applications (kestrel --portal)

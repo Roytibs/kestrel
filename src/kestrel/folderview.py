@@ -9,7 +9,7 @@ from PySide6.QtCore import (QDir, QEvent, QItemSelectionModel, QModelIndex, QPoi
                             QSize, Qt, QTimer, Signal)
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QListView, QMenu, QMessageBox, QStackedWidget,
+                               QLineEdit, QListView, QMenu, QMessageBox, QPushButton, QStackedWidget,
                                QToolButton, QTreeWidget, QVBoxLayout, QWidget)
 
 from .core import APP_NAME, HOME, human_size, pretty_path, readable_folder
@@ -44,6 +44,8 @@ class FolderView(FolderSearchMixin, QWidget):
     lockChanged = Signal(bool)
     contextRequested = Signal(object, object)
     dropRequested = Signal(str, list, str)  # op ("copy"/"move"), paths, destination folder
+    restoreRequested = Signal(list)          # trashed items to put back
+    emptyTrashRequested = Signal()
 
     COL_ORDER = (0, 2, 4, 3, 5, 6, 1)        # Nom, Type, Créé, Modifié, Dossiers, Fichiers, Taille
     COL_WIDTH = {1: 90, 2: 140, 3: 128, 4: 128, 5: 70, 6: 70}
@@ -326,10 +328,35 @@ class FolderView(FolderSearchMixin, QWidget):
         bl.addWidget(self.b_level)
         self._sync_mixed_button()
 
+        # --- the trash's bar: what it holds, restore, empty
+        self.trash_bar = QWidget()
+        self.trash_bar.setObjectName("trashBar")
+        tbl = QHBoxLayout(self.trash_bar)
+        tbl.setContentsMargins(12, 6, 10, 6)
+        tbl.setSpacing(8)
+        ic = QLabel()
+        ic.setPixmap(ui_icon("trash", T["dim"]).pixmap(16, 16))
+        self.trash_lbl = QLabel()
+        self.trash_lbl.setObjectName("trashText")
+        self.b_restore = QPushButton(ui_icon("undo"), tr("Restaurer"))
+        self.b_restore.setToolTip(tr("Remettre les éléments sélectionnés à leur emplacement d'origine"))
+        self.b_restore.clicked.connect(lambda: self.restoreRequested.emit(self.selected_paths()))
+        self.b_empty = QPushButton(ui_icon("trash"), tr("Vider la corbeille"))
+        self.b_empty.clicked.connect(self.emptyTrashRequested.emit)
+        tbl.addWidget(ic)
+        tbl.addWidget(self.trash_lbl, 1)
+        tbl.addWidget(self.b_restore)
+        tbl.addWidget(self.b_empty)
+        self.trash_bar.hide()
+        self.selectionChanged.connect(self._update_trash_bar)
+        for sig in (self.model.rowsInserted, self.model.rowsRemoved, self.model.modelReset):
+            sig.connect(self._update_trash_bar)
+
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
         lay.addWidget(tb)
+        lay.addWidget(self.trash_bar)
         lay.addWidget(self.stack, 1)
         lay.addWidget(bb)
         self.set_level(self.level, save=False)
@@ -346,6 +373,8 @@ class FolderView(FolderSearchMixin, QWidget):
         hdr = self.tree.header()
         avail = self.tree.viewport().width() or self.width()
         hidden = set(self.user_hidden)
+        if self.model.trash_view:   # where the items came from and when they were deleted
+            hidden -= {2, 4}
         width = lambda c: hdr.sectionSize(c) or self.COL_WIDTH[c]
         need = 240 + sum(width(c) for c in self.COL_WIDTH if c not in hidden)
         for c in self.AUTO_HIDE:
@@ -536,6 +565,8 @@ class FolderView(FolderSearchMixin, QWidget):
 
     def title(self) -> str:
         """Return the tab title for the current folder."""
+        if self.model.trash_view:
+            return tr("Corbeille")
         if self.current == HOME:
             return os.path.basename(HOME) or tr("Dossier personnel")
         return os.path.basename(self.current.rstrip("/")) or tr("Ordinateur")
@@ -766,7 +797,19 @@ class FolderView(FolderSearchMixin, QWidget):
         """Enable or disable the back/forward/up buttons."""
         self.b_back.setEnabled(self.hpos > 0)
         self.b_fwd.setEnabled(self.hpos < len(self.history) - 1)
-        self.b_up.setEnabled(self.current != "/")
+        self.b_up.setEnabled(self.current != "/" and not self.model.trash_view)
+
+    def _update_trash_bar(self, *_):
+        """Show the trash's bar in the trash, with its count and the buttons' states."""
+        on = self.model.trash_view
+        self.trash_bar.setVisible(on)
+        if not on:
+            return
+        n = self.model.rowCount()
+        self.trash_lbl.setText(tr_n(n, "{n} élément, de tous les disques", "{n} éléments, de tous les disques")
+                               if n else tr("La corbeille est vide"))
+        self.b_restore.setEnabled(bool(self.selected_paths()))
+        self.b_empty.setEnabled(n > 0)
 
     def _open_path(self, path):
         """Open a folder (new tab with Ctrl) or a file with its application."""

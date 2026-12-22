@@ -20,6 +20,11 @@ entries are listed and inserted as rows right below it, one level deeper (``Entr
 and the folder is watched too. The list and thumbnail views simply never expand anything. It keeps the parts of the QFileSystemModel API that Kestrel uses
 (``setRootPath``, ``index(path)``, ``filePath``, ``fileName``, ``isDir``, ``size``,
 ``lastModified``, ``fileInfo``, ``type``, ``setFilter``, ``directoryLoaded``).
+
+The trash (the home trash's files/ folder, see trash.py) is shown with the other drives'
+trashed items merged in: those entries are keyed by their absolute path instead of a name.
+There the Name column shows the original name, the Type column the original folder and the
+Created column the deletion date; items cannot be renamed nor anything dropped in.
 """
 from __future__ import annotations
 
@@ -33,8 +38,9 @@ import time
 from PySide6.QtCore import (QAbstractTableModel, QDateTime, QDir, QFileInfo, QFileSystemWatcher,
                             QMimeData, QMimeDatabase, QModelIndex, Qt, QTimer, QUrl, Signal)
 
-from .core import into_itself, name_taken, natural_key, rename_path
+from .core import into_itself, name_taken, natural_key, pretty_path, rename_path
 from .i18n import tr
+from . import trash as _trash
 
 _DIR_TYPE = tr("Dossier")   # Type column text of folders
 SYNC_BUDGET = 0.025      # seconds of listing allowed on the GUI thread before going async
@@ -52,6 +58,7 @@ _F_NAME = _F_ITEM | Qt.ItemIsEditable
 _F_DIR_ITEM = _F_ITEM | Qt.ItemIsDropEnabled
 _F_DIR_NAME = _F_NAME | Qt.ItemIsDropEnabled
 _F_ROOT = Qt.ItemFlags(Qt.ItemIsDropEnabled) if hasattr(Qt, "ItemFlags") else Qt.ItemIsDropEnabled
+_F_NONE = Qt.ItemFlags(0) if hasattr(Qt, "ItemFlags") else Qt.NoItemFlags
 
 
 class Entry:
@@ -171,6 +178,26 @@ class DirModel(QAbstractTableModel):
         self._child_timer.setSingleShot(True)
         self._child_timer.setInterval(RESCAN_DELAY)
         self._child_timer.timeout.connect(self._refresh_children)
+        self._trash = False        # showing the trash
+        self._extras: list[str] = []   # the other drives' trash folders merged into it
+
+    @property
+    def trash_view(self) -> bool:
+        """True while the trash is shown."""
+        return self._trash
+
+    def _extra_raw(self):
+        """The other trashes' items, as listing tuples named by their absolute path."""
+        raw = []
+        for d in self._extras:
+            for t in self._list(d) or []:
+                raw.append((os.path.join(d, t[0]), *t[1:]))
+        return raw
+
+    def _trash_entry(self, e: Entry) -> Entry:
+        """A trashed item sorts by its original name."""
+        e._nat = natural_key(_trash.display_name(e.path))
+        return e
 
     # ------------------------------------------------------------------ loading
     def rootPath(self) -> str:
@@ -189,6 +216,10 @@ class DirModel(QAbstractTableModel):
         self._scanning = False
         if self._root:
             self._watcher.removePath(self._root)
+        if self._extras:
+            self._watcher.removePaths(self._extras)
+        self._trash = _trash.is_trash_view(path)
+        self._extras = _trash.extra_folders(path) if self._trash else []
         if self._expanded:
             self._watcher.removePaths(list(self._expanded))
             self._expanded = {}
@@ -202,6 +233,8 @@ class DirModel(QAbstractTableModel):
         if not path:
             return QModelIndex()
         self._watcher.addPath(path)
+        if self._extras:
+            self._watcher.addPaths(self._extras)
         gen = self._gen
         try:
             it = os.scandir(path)
@@ -223,7 +256,7 @@ class DirModel(QAbstractTableModel):
             pass
         if done:
             it.close()
-            self._add_entries(raw)
+            self._add_entries(raw + self._extra_raw())
             QTimer.singleShot(0, lambda: self._emit_loaded(gen))
         else:
             self._add_entries(raw)
@@ -260,6 +293,7 @@ class DirModel(QAbstractTableModel):
             it.close()
         if gen != self._gen:
             return
+        raw += [(*t, natural_key(t[0])) for t in self._extra_raw()]
         self._publish(gen, path, self._prepare(path, raw), True, False)
 
     def _prepare(self, path: str, raw) -> "_Prepared":
@@ -270,6 +304,8 @@ class DirModel(QAbstractTableModel):
         for t in raw:
             e = Entry(t[0], os.path.join(path, t[0]), *t[1:5], next(self._uids))
             e._nat = t[5]
+            if self._trash:
+                self._trash_entry(e)
             entries.append(e)
         spec, show_hidden = self._sort_spec, self._show_hidden
         key = self._key_func()
@@ -309,8 +345,10 @@ class DirModel(QAbstractTableModel):
             QTimer.singleShot(30, lambda g=gen: self._emit_loaded(g))
 
     def _new_entry(self, name, is_dir, is_link, size, mtime_ms) -> Entry:
-        """Create an Entry for a name of the current folder."""
-        return Entry(name, os.path.join(self._root, name), is_dir, is_link, size, mtime_ms, next(self._uids))
+        """Create an Entry for a name of the current folder (an absolute path for the other
+        drives' trashed items)."""
+        e = Entry(name, os.path.join(self._root, name), is_dir, is_link, size, mtime_ms, next(self._uids))
+        return self._trash_entry(e) if self._trash else e
 
     def _visible(self, e: Entry) -> bool:
         """True if the entry is shown with the current hidden-files setting."""
@@ -323,7 +361,7 @@ class DirModel(QAbstractTableModel):
         new = []
         for t in raw:
             e = self._new_entry(*t[:5])
-            if len(t) > 5:
+            if len(t) > 5 and not self._trash:
                 e._nat = t[5]
             self._all[e.name] = e
             if self._visible(e):
@@ -379,7 +417,7 @@ class DirModel(QAbstractTableModel):
     # ------------------------------------------------------------------ watching
     def _schedule_rescan(self, path: str):
         """Folder change notification: re-scan shortly (several changes are merged)."""
-        if path == self._root:
+        if path == self._root or path in self._extras:
             self._rescan_timer.start()
         elif path in self._expanded:
             self._child_pending.add(path)
@@ -407,6 +445,8 @@ class DirModel(QAbstractTableModel):
                         raw.append((de.name, *s))
         except OSError:
             raw = None
+        if raw is not None:
+            raw += self._extra_raw()
         self._publish(gen, path, raw, True, True)
         if raw is not None and gen == self._gen:
             # the watch may have been dropped if the folder was replaced (e.g. atomic save)
@@ -435,6 +475,8 @@ class DirModel(QAbstractTableModel):
                         thumbs.forget(e.path)
                 e.is_dir, e.is_link, e.size, e.mtime_ms = t[1:]
                 e._type = e._birth = None
+                if self._trash:
+                    self._trash_entry(e)
                 row = self._row_of.get(e.path)
                 if row is not None:
                     self.dataChanged.emit(self.index(row, 0), self.index(row, COLUMNS - 1))
@@ -633,6 +675,12 @@ class DirModel(QAbstractTableModel):
                     st = stats_get(e.path)
                     return st[2] if st else -1
                 return e.size
+        elif col == 2 and self._trash:
+            def primary(e):  # the original folder
+                return os.path.dirname(_trash.original_path(e.path)).casefold()
+        elif col == 4 and self._trash:
+            def primary(e):  # the deletion date (ISO 8601 sorts as text)
+                return _trash.read_info(e.path)[1]
         elif col == 2:
             def primary(e):  # same text as the Type column
                 return _DIR_TYPE.casefold() if e.is_dir else e.type_text().casefold()
@@ -652,6 +700,8 @@ class DirModel(QAbstractTableModel):
             primary = None
 
         if col == 0 and scorer is not None:
+            if self._trash:
+                return lambda e: (group(e), sign * scorer(_trash.display_name(e.path)), e.nat)
             return lambda e: (group(e), sign * scorer(e.name), e.nat)
         if primary is None:
             return lambda e: (group(e), e.nat)
@@ -764,6 +814,12 @@ class DirModel(QAbstractTableModel):
             return None
         col = index.column()
         if role in (Qt.DisplayRole, Qt.EditRole):
+            if self._trash:
+                if col == 0:
+                    return _trash.display_name(e.path)
+                if col == 2:
+                    orig = _trash.original_path(e.path)
+                    return pretty_path(os.path.dirname(orig)) if orig else ""
             if col == 0:
                 return e.name
             if col == 2:
@@ -773,13 +829,13 @@ class DirModel(QAbstractTableModel):
     def flags(self, index):
         """Items are selectable, draggable and renamable; folders and the root accept drops."""
         if not index.isValid():
-            return _F_ROOT
+            return _F_NONE if self._trash else _F_ROOT
         return self.flags_at(index.row(), index.column())
 
     def flags_at(self, r: int, column: int):
         """flags() of row r, column (also used by the view proxy, which skips mapToSource)."""
         rows = self._rows
-        if not 0 <= r < len(rows):
+        if not 0 <= r < len(rows) or self._trash:   # trashed items: no rename, no drop
             return _F_ITEM
         if rows[r].is_dir:
             return _F_DIR_NAME if column == 0 else _F_DIR_ITEM
@@ -887,9 +943,11 @@ class DirModel(QAbstractTableModel):
         return e.path if e is not None else self._root
 
     def fileName(self, index) -> str:
-        """Name of an entry."""
+        """Name of an entry (its name on disk; for the other drives' trashed items too)."""
         e = self.entry(index)
-        return e.name if e is not None else os.path.basename(self._root.rstrip("/"))
+        if e is None:
+            return os.path.basename(self._root.rstrip("/"))
+        return os.path.basename(e.path) if self._trash else e.name
 
     def isDir(self, index) -> bool:
         """True for folders and links to folders (and for the root)."""

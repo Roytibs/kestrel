@@ -53,6 +53,7 @@ LINE = {
     "rename": '<path d="M4.5 19.5h3.8L18.8 9l-3.8-3.8L4.5 15.7z"/>',
     "batch": '<path d="M4 6h9M4 11h7M4 16h5"/><path d="M13 20h2.5l5-5-2.5-2.5-5 5z"/>',
     "trash": '<path d="M4.5 7h15M9.5 7V4.5h5V7M6.5 7l1 12.5h9l1-12.5"/>',
+    "undo": '<path d="M9 14 4.5 9.5 9 5"/><path d="M4.5 9.5h9.5a5 5 0 0 1 0 10H10"/>',
     "eject": '<path d="M12 5.5l6.5 7.5h-13z"/><path d="M5.5 17.5h13"/>',
     "archive": '<rect x="3.5" y="4" width="17" height="4.5" rx="1"/><path d="M5 8.5V19a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8.5M10 12h4"/>',
     "extract": '<path d="M5 8.5V19a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8.5M3.5 4h17v4.5h-17z"/><path d="M12 11v6M9.5 14.5L12 17l2.5-2.5"/>',
@@ -411,12 +412,9 @@ def _file_icon_now(cat: str) -> QIcon:
 
 
 def trash_full() -> bool:
-    """Return True if the user's trash contains at least one item."""
-    try:
-        with os.scandir(os.path.join(HOME, ".local/share/Trash/files")) as it:
-            return next(it, None) is not None
-    except OSError:
-        return False
+    """Return True if a trash (the user's, another drive's) contains at least one item."""
+    from . import trash
+    return not trash.is_empty()
 
 
 def trash_icon() -> QIcon:
@@ -438,7 +436,8 @@ def init_special_dirs():
         if p and p != HOME:
             _SPECIAL[p] = name
     _SPECIAL[HOME] = "home"
-    _SPECIAL[os.path.join(HOME, ".local/share/Trash/files")] = "trash"
+    from . import trash
+    _SPECIAL[os.path.join(trash.home_trash(), "files")] = "trash"
     _SPECIAL["/"] = "drive"
 
 

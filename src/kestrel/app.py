@@ -557,6 +557,8 @@ class MainWindow(FileMenuMixin, FileActionsMixin, DesktopMixin, QMainWindow):
         add("copypath", tr("Copier le chemin"), "Ctrl+Shift+C", self.copy_path, "link")
         add("trash", tr("Mettre à la corbeille"), "Delete", self.trash, "trash")
         add("delete", tr("Supprimer définitivement"), "Shift+Delete", self.delete_perm, "trash")
+        add("restore", tr("Restaurer"), None, lambda: self.restore_trash(), "undo")
+        add("emptytrash", tr("Vider la corbeille"), None, lambda: self.empty_trash(), "trash")
         add("newfolder", tr("Nouveau dossier"), "Ctrl+Shift+N", self.new_folder, "folder-plus")
         add("newfile", tr("Nouveau fichier"), "Ctrl+Alt+N", self.new_file, "file-plus")
         add("selectall", tr("Tout sélectionner"), "Ctrl+A", lambda: V().view().selectAll(), "check")

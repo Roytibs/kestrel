@@ -235,6 +235,79 @@ check("élément de la corbeille reconnu", trash_info(TR + "/files/z.txt") == TR
       and not trash_info(os.path.join(tmp, "z.txt")))
 wk = FileOpWorker("delete", [TR + "/files/z.txt"]); wk.run()
 check("supprimé de la corbeille avec son .trashinfo", not os.listdir(TR + "/files") and not os.listdir(TR + "/info"))
+# 10. the trash: every drive's trash in one view, original names and folders, restore, empty
+from kestrel import trash as _trash
+from PySide6.QtCore import QModelIndex
+from datetime import datetime as _dt
+HT = _trash.home_trash(); shutil.rmtree(HT, ignore_errors=True)
+DRIVE = os.path.join(other, "drive")   # another drive's top folder (its trash: .Trash-<uid>)
+DT = os.path.join(DRIVE, ".Trash-" + str(os.getuid()))
+_trash._mount_points = lambda: ["/", DRIVE]
+def trashed(trash, stored, orig, when, data="x", is_dir=False):
+    os.makedirs(trash + "/files", exist_ok=True); os.makedirs(trash + "/info", exist_ok=True)
+    p = os.path.join(trash, "files", stored)
+    if is_dir:
+        os.makedirs(p); open(os.path.join(p, "inside.txt"), "w").write(data)
+    else:
+        open(p, "w").write(data)
+    open(os.path.join(trash, "info", stored + ".trashinfo"), "w").write(
+        f"[Trash Info]\nPath={_trash.encode_path(orig)}\nDeletionDate={when}\n")
+    return p
+R = os.path.join(tmp, "R"); os.makedirs(R)
+t1 = trashed(HT, "rapport.txt", os.path.join(R, "rapport.txt"), "2026-12-20T10:00:00", "v1")
+t2 = trashed(HT, "rapport.txt.2", os.path.join(R, "rapport.txt"), "2026-12-21T11:30:00", "v2")
+t3 = trashed(HT, "photos", os.path.join(R, "gone", "photos"), "2026-12-19T09:00:00", is_dir=True)
+t4 = trashed(DT, "vidéo é.mkv", "films/vidéo é.mkv", "2026-12-22T08:15:00", "v4")   # relative to the drive
+open(os.path.join(R, "rapport.txt"), "w").write("present")   # the original name is taken again
+check("corbeilles : celle de l'autre disque trouvée", [t for t, _ in _trash.other_trashes()] == [DT])
+w2 = K.MainWindow([_trash.home_files()]); w2.resize(1100, 500); w2.show(); run_until(lambda: False, 0.5)
+v = w2.view()
+rows = {}
+for r in range(v.proxy.rowCount()):
+    ix = v.proxy.index(r, 0)
+    rows[v.proxy.path_of(ix)] = [v.proxy.data(v.proxy.index(r, c)) for c in (0, 2, 4)]
+check(f"vue corbeille : les deux corbeilles réunies ({len(rows)} éléments)", set(rows) == {t1, t2, t3, t4})
+check("vue corbeille : noms d'origine", rows[t2][0] == "rapport.txt" and rows[t4][0] == "vidéo é.mkv")
+check(f"vue corbeille : emplacement d'origine ({rows[t4][1]})",
+      rows[t1][1].endswith("R") and rows[t4][1].endswith(os.path.join("drive", "films")))
+check(f"vue corbeille : date de suppression ({rows[t2][2]})", rows[t2][2] == "21/12/2026 11:30")
+check("vue corbeille : en-têtes", [v.proxy.headerData(c, K.Qt.Horizontal) for c in (2, 4)]
+      == ["Emplacement d'origine", "Supprimé le"])
+check("vue corbeille : colonnes Emplacement et Supprimé le visibles",
+      not v.tree.isColumnHidden(2) and not v.tree.isColumnHidden(4))
+check("vue corbeille : barre avec compte, pas de renommage ni de dépôt",
+      v.trash_bar.isVisible() and "4 éléments" in v.trash_lbl.text() and not v.b_restore.isEnabled()
+      and not (v.model.flags(v.model.index(0, 0)) & K.Qt.ItemIsEditable)
+      and not (v.model.flags(QModelIndex()) & K.Qt.ItemIsDropEnabled))
+check("chemin affiché : Corbeille", [b[0] for b in v.pathbar._buttons] == ["Corbeille"])
+v.select_names([os.path.basename(t1)]); run_until(lambda: False, 0.1)
+_menu = [a.text() for a in w2._file_menu_items(v, w2) if a is not None]
+check(f"menu de la corbeille : Restaurer en premier ({_menu[:2]})", _menu[0] == "Restaurer" and "Couper" not in _menu)
+# restore: back in place, a taken name gets another one, a missing folder is recreated
+w2.restore_trash([t1, t2, t3, t4]); run_until(lambda: False, 0.5)
+check("restauré : nom pris, renommé", open(os.path.join(R, "rapport (2).txt")).read() == "v1"
+      and open(os.path.join(R, "rapport (3).txt")).read() == "v2"
+      and open(os.path.join(R, "rapport.txt")).read() == "present")
+check("restauré : dossier d'origine recréé", os.path.isfile(os.path.join(R, "gone", "photos", "inside.txt")))
+check("restauré : élément de l'autre disque à sa place",
+      open(os.path.join(DRIVE, "films", "vidéo é.mkv")).read() == "v4")
+check("restauré : fiches .trashinfo retirées, vue vidée",
+      not os.listdir(HT + "/info") and not os.listdir(DT + "/info") and v.proxy.rowCount() == 0)
+# empty: every trash, after confirmation
+t5 = trashed(HT, "a.txt", os.path.join(R, "a.txt"), "2026-12-22T09:00:00")
+t6 = trashed(DT, "b", "b", "2026-12-22T09:00:00", is_dir=True)
+open(os.path.join(HT, "info", "orphan.trashinfo"), "w").write("[Trash Info]\nPath=/x\n")
+asked = []
+QMessageBox.warning = staticmethod(lambda *a, **k: (asked.append(a[2]), QMessageBox.Yes)[1])
+w2.empty_trash(); run_until(lambda: not w2._workers, 30); run_until(lambda: False, 0.3)
+check("vider : confirmation demandée", asked and "2 éléments" in asked[0])
+check("vider : toutes les corbeilles vidées, fiches orphelines comprises",
+      not os.listdir(HT + "/files") and not os.listdir(DT + "/files")
+      and not os.listdir(HT + "/info") and not os.listdir(DT + "/info") and _trash.is_empty())
+w2.empty_trash()
+check("vider une corbeille vide : rien à confirmer", len(asked) == 1)
+w2.close()
+
 shutil.rmtree(tmp, ignore_errors=True)
 shutil.rmtree(other, ignore_errors=True)
 print("TOUS LES TESTS OK" if not fails else "ÉCHEC")
