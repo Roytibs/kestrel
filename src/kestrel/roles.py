@@ -74,7 +74,9 @@ def unit_dir() -> str:
 
 
 def script_file() -> str:
-    return os.path.join(_data_home(), "Kestrel", "roles-watch.sh")
+    """Next to the units: an AppImage manager uninstalling Kestrel deletes its data folders
+    (Shelly removes ~/.local/share/Kestrel), and the script must still run to clean up."""
+    return os.path.join(unit_dir(), UNIT + ".sh")
 
 
 def _systemctl(*args) -> bool:
@@ -100,10 +102,18 @@ def _texts(cmd: list[str], env: dict) -> dict[str, str]:
     else:
         probe = cmd[0]
     q = shlex.quote
+    entry = desktop_entry() or os.path.join(_data_home(), "applications", "kestrel.desktop")
     units = [os.path.join(unit_dir(), UNIT + ext) for ext in (".path", ".service")]
     script = f"""#!/bin/sh
 # Written by Kestrel: the file manager chosen in the desktop's settings decides whether Kestrel
 # also serves "Show in folder" and the other applications' file dialogs.
+# the menu entry's program first: an AppImage manager updating Kestrel may rename the file
+desktop={q(entry)}
+if [ -f "$desktop" ]; then
+    line=$(sed -n 's/^Exec=//p' "$desktop" | head -n 1 | sed 's/ *%[A-Za-z]//g')
+    eval "set -- $line"
+    if [ -n "$1" ] && command -v "$1" >/dev/null 2>&1; then exec "$@" --sync-roles; fi
+fi
 if [ -e {q(probe)} ]; then exec {" ".join(q(p) for p in parts)} --sync-roles; fi
 # Kestrel is gone (uninstalled by another tool): everything back to the desktop, stop watching
 if grep -q '^{portal.MARK}' {q(portal.conf_file())} 2>/dev/null; then {portal._heal_script()} fi
@@ -119,6 +129,19 @@ systemctl --user daemon-reload
     service = (f"[Unit]\nDescription=Kestrel follows the file manager chosen in the desktop's settings\n\n"
                f"[Service]\nType=oneshot\nExecStart=/bin/sh \"{_unit_value(script_file())}\"\n")
     return {script_file(): script, units[0]: path_unit, units[1]: service}
+
+
+def desktop_entry() -> str | None:
+    """The path of Kestrel's menu entry (its own install's or an AppImage manager's)."""
+    did = fm1.desktop_id()
+    if not did:
+        return None
+    dirs = [_data_home()] + (os.environ.get("XDG_DATA_DIRS") or "/usr/local/share:/usr/share").split(":")
+    for d in dirs:
+        path = os.path.join(d, "applications", did)
+        if os.path.isfile(path):
+            return path
+    return None
 
 
 def ensure_watch(cmd: list[str], env: dict) -> bool:

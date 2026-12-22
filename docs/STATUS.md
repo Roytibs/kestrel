@@ -1,6 +1,6 @@
 # Project status — December 2026
 
-**Version 1.5.32** (see [CHANGELOG.md](../CHANGELOG.md)). Its author uses the released
+**Version 1.5.33** (see [CHANGELOG.md](../CHANGELOG.md)). Its author uses the released
 AppImage daily (installed in `~/.local/bin` with its menu entry); changes are tried from the
 sources (`PYTHONPATH=src python3 -m kestrel`) or from an AppImage built with
 `tools/build_appimage.sh`.
@@ -12,6 +12,7 @@ sources (`PYTHONPATH=src python3 -m kestrel`) or from an AppImage built with
 - **1.5.16 → 1.5.20.** Developed locally with Claude Code and released as repacked AppImages:
   window chrome, tabs, icon, custom folder model (`DirModel`) for fast large folders.
 - **1.5.18.** Code published to Git for the first time, documented in English.
+- **1.5.33** (2026-12-22): AppImage carries its version for AppImage managers (Shelly); the desktop-role watch survives a renamed AppImage and Shelly's uninstall.
 - **1.5.32** (2026-12-22): the file chooser window looks like the explorer (sidebar, KDE-style bottom grid); desktop choice detection no longer depends on file times.
 - **1.5.31** (2026-12-22): the desktop's choice of file manager decides Kestrel's roles (file chooser included, no switch); ~125 ms faster AppImage start, 74 MB AppImage; uninstall by another tool handled.
 - **1.5.30** (2026-12-21): faster start; the default file manager no longer needs the file chooser option on.

@@ -405,6 +405,17 @@ check("surveillance : lance --sync-roles", open(_out).read().strip() == "--sync-
 check("surveillance : mimeapps.list et entrées de menu suivis",
       "PathChanged=" + os.path.join(os.environ["XDG_CONFIG_HOME"], "mimeapps.list") in _pathu
       and "/applications\n" in _pathu and "ExecStart=/bin/sh" in _svcu)
+# updated by an AppImage manager under another file name: the menu entry's program runs
+_newk = os.path.join(tmp, "Kestrel-new.AppImage"); _out2 = os.path.join(tmp, "sync2.txt")
+open(_newk, "w").write(f'#!/bin/sh\necho "$@" > "{_out2}"\n'); os.chmod(_newk, 0o755)
+_entry = os.path.join(os.environ["XDG_DATA_HOME"], "applications", "kestrel.desktop")
+os.makedirs(os.path.dirname(_entry), exist_ok=True)
+open(_entry, "w").write(f'[Desktop Entry]\nType=Application\nName=Kestrel\nExec="{_newk}" %U\n')
+_texts_r = _roles._texts([os.path.join(tmp, "old-gone.AppImage")], {"APPIMAGE": os.path.join(tmp, "old-gone.AppImage")})
+_sp.run(["/bin/sh", "-c", _texts_r[_roles.script_file()], "x"])
+check("surveillance : AppImage renommée par une mise à jour, la nouvelle est lancée",
+      os.path.exists(_out2) and open(_out2).read().strip() == "--sync-roles")
+os.remove(_entry); os.remove(_newk)
 os.makedirs(os.path.dirname(_roles.script_file()), exist_ok=True)
 for f, t in _texts.items():
     os.makedirs(os.path.dirname(f), exist_ok=True); open(f, "w").write(t)
@@ -555,7 +566,7 @@ check("ShowItems : nouvel onglet sur le dossier, fichier sélectionné",
       and [os.path.basename(p) for p in w.view().selected_paths()] == ["f é.pdf"])
 w.handle_fm1("folders", [D, os.path.join(tmp, "absent")]); wait(300)
 check("ShowFolders : le dossier s'ouvre, l'absent est ignoré", w.active_pane.bar.count() == n0 + 2)
-os.makedirs(tmp + "/share/applications")
+os.makedirs(tmp + "/share/applications", exist_ok=True)
 open(tmp + "/share/applications/kestrel.desktop", "w").write("[Desktop Entry]\nType=Application\nName=K\nExec=true\n")
 os.makedirs(tmp + "/.config", exist_ok=True)
 open(tmp + "/.config/mimeapps.list", "w").write("[Default Applications]\ninode/directory=kestrel.desktop\n"

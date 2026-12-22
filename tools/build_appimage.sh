@@ -129,6 +129,13 @@ fi
 # the parts of PySide6-Essentials Kestrel never loads (QML, Quick, Designer, Qt's tools…)
 python3 "$ROOT/tools/prune_pyside.py" "$(dirname "$SP")"
 
+# the version in the menu entry: AppImage managers (Shelly…) show it and compare it with the
+# latest release
+for d in "$R"/*.desktop; do
+    sed -i '/^X-AppImage-Version=/d' "$d"
+    printf 'X-AppImage-Version=%s\n' "$VERSION" >> "$d"
+done
+
 mksquashfs "$R" "$WORK/fs.sqfs" -root-owned -noappend -comp zstd -quiet >/dev/null
 head -c "$OFFSET" "$IMG" > "$WORK/full.AppImage"
 cat "$WORK/fs.sqfs" >> "$WORK/full.AppImage"

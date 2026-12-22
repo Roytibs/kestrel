@@ -4,6 +4,20 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
+## 1.5.33 — 2026-12-22
+### Improved
+- **Updates through an AppImage manager**: the AppImage's menu entry carries its version
+  (X-AppImage-Version), so Shelly and the like show it and compare it with the latest GitHub
+  release instead of "Unknown".
+
+### Fixed
+- An AppImage updated under another file name (an AppImage manager renaming it) made the watch
+  on the desktop's choice of file manager believe Kestrel was gone and give its roles back: it
+  now starts the program of Kestrel's menu entry, which then points everything at the new file.
+- Uninstalled by Shelly, Kestrel could not clean up: Shelly deletes ~/.local/share/Kestrel,
+  where the watch's script was, so the file dialogs stayed Kestrel's until the next request.
+  The script now sits next to its systemd units.
+
 ## 1.5.32 — 2026-12-22
 ### Improved
 - **The file chooser window looks like the explorer**: the places panel is drawn as the
