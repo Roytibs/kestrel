@@ -46,6 +46,7 @@ class FolderView(FolderSearchMixin, QWidget):
     dropRequested = Signal(str, list, str)  # op ("copy"/"move"), paths, destination folder
     restoreRequested = Signal(list)          # trashed items to put back
     emptyTrashRequested = Signal()
+    networkRequested = Signal(str)           # a network address typed in the path bar
 
     COL_ORDER = (0, 2, 4, 3, 5, 6, 1)        # Nom, Type, Créé, Modifié, Dossiers, Fichiers, Taille
     COL_WIDTH = {1: 90, 2: 140, 3: 128, 4: 128, 5: 70, 6: 70}
@@ -114,6 +115,7 @@ class FolderView(FolderSearchMixin, QWidget):
                                   lambda: self.bookmarkRequested.emit(self.current))
         self.pathbar = PathBar()
         self.pathbar.navigateRequested.connect(self._path_requested)
+        self.pathbar.networkRequested.connect(self.networkRequested)
         self.b_more = tool_button("more", tr("Menu"))
         self.b_more.clicked.connect(lambda: self.menuRequested.emit(self.b_more))
         for w in (self.b_back, self.b_fwd, self.b_up, self.b_hist):
@@ -567,6 +569,9 @@ class FolderView(FolderSearchMixin, QWidget):
         """Return the tab title for the current folder."""
         if self.model.trash_view:
             return tr("Corbeille")
+        net = self.pathbar._network_root(self.current)
+        if net is not None and net[1] == self.current.rstrip("/"):
+            return net[0]   # a network place's top: its name
         if self.current == HOME:
             return os.path.basename(HOME) or tr("Dossier personnel")
         return os.path.basename(self.current.rstrip("/")) or tr("Ordinateur")
@@ -774,7 +779,9 @@ class FolderView(FolderSearchMixin, QWidget):
             self._jump(self.hpos + 1)
 
     def up(self):
-        """Go to the parent folder."""
+        """Go to the parent folder (not above a network place's server, see _update_buttons)."""
+        if not self.b_up.isEnabled():
+            return
         parent = os.path.dirname(self.current.rstrip("/")) or "/"
         if parent != self.current:
             self.navigate(parent)
@@ -797,7 +804,10 @@ class FolderView(FolderSearchMixin, QWidget):
         """Enable or disable the back/forward/up buttons."""
         self.b_back.setEnabled(self.hpos > 0)
         self.b_fwd.setEnabled(self.hpos < len(self.history) - 1)
-        self.b_up.setEnabled(self.current != "/" and not self.model.trash_view)
+        from . import network
+        net_top = bool(network.mounted_url(self.current)) and "/" not in network.mounted_url(self.current).split("://", 1)[1]
+        # a server's top folder: above it is kio-fuse's own folder, not the network
+        self.b_up.setEnabled(self.current != "/" and not self.model.trash_view and not net_top)
 
     def _update_trash_bar(self, *_):
         """Show the trash's bar in the trash, with its count and the buttons' states."""

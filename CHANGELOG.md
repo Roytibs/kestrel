@@ -4,7 +4,21 @@ Versions before 1.5.15 were developed in the claude.ai web environment and shipp
 AppImages; their individual changes were not recorded. This history starts when the code was
 brought into a local repository.
 
-## 1.5.35 — 2026-12-22
+## 1.5.36 — 2026-12-29
+### Added
+- **NAS and network shares.** Right-click in Storage → "Ajouter un NAS ou un partage réseau…"
+  adds a network place: a NAS or
+  Windows share (smb://truenas.local/films, \\\\nas\\films or just truenas.local/films), an SSH
+  server (sftp://), WebDAV. The servers the local network announces (Avahi) are listed, a
+  click fills in the address. The place stays in the sidebar with a NAS icon; a click mounts it
+  through KDE's kio-fuse as a local folder and opens it. kio-fuse cannot ask for a password:
+  when the server refuses, Kestrel asks for the user and password, mounts the place again with
+  them, and keeps the password in the desktop's wallet (Secret Service: KWallet, GNOME
+  Keyring…) if wanted; the next time it is taken from there, and a password the server no
+  longer accepts is forgotten and asked again. The breadcrumbs and the tab show
+  the place's name rather than kio-fuse's folder, Up stops at the server, and an address typed
+  in the path bar opens the same way. Right-click: open in a new tab, edit, remove.
+
 ### Improved
 - **Folders opened from outside go to the Kestrel window already open.** `kestrel FOLDER` (a
   terminal, a script, another application, a file manager action) while Kestrel runs opens

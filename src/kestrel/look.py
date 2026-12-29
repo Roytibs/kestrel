@@ -124,6 +124,8 @@ def stylesheet() -> str:
     QTreeWidget#results::item:hover:!selected {{ background: {t['hover']}; }}
     QGraphicsView#viewer {{ background: {t['base']}; border: 1px solid {t['border']}; border-radius: 6px; }}
     QLabel#infoKey {{ color: {t['dim']}; }}
+    QLabel#dimLabel {{ color: {t['dim']}; }}
+    QLabel#dangerLabel {{ color: {t['danger']}; }}
     QFrame#formSep {{ color: {t['border']}; }}
     QLabel#shortcutStatus {{ color: {t['dim']}; }}
     QLabel#shortcutStatus[clash="true"] {{ color: {t['danger']}; }}

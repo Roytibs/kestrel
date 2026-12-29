@@ -147,6 +147,14 @@ COLOR = {
              '<rect x="1.5" y="12.2" width="21" height="1.2" fill="#ffffff" opacity=".35"/>'
              '<rect x="4" y="15.6" width="8.5" height="1.9" rx=".95" fill="#ffffff" opacity=".6"/>'
              '<circle cx="18.6" cy="16.5" r="2.1" fill="#c8ffea" opacity=".35"/><circle cx="18.6" cy="16.5" r="1.25" fill="#c8ffea"/>'),
+    "nas": ('<defs><linearGradient id="fn" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4fb6ff"/><stop offset="1" stop-color="#2f62e0"/></linearGradient></defs>'
+            '<rect x="4" y="2.5" width="16" height="19" rx="2.4" fill="url(#fn)"/>'
+            '<rect x="4" y="2.5" width="16" height="1.3" rx=".6" fill="#ffffff" opacity=".35"/>'
+            '<rect x="6.5" y="6" width="11" height="4.2" rx="1" fill="#e9f3ff" opacity=".92"/>'
+            '<rect x="6.5" y="11.8" width="11" height="4.2" rx="1" fill="#e9f3ff" opacity=".92"/>'
+            '<rect x="8" y="7.6" width="5" height="1" rx=".5" fill="#2f62e0" opacity=".5"/>'
+            '<rect x="8" y="13.4" width="5" height="1" rx=".5" fill="#2f62e0" opacity=".5"/>'
+            '<circle cx="8" cy="18.8" r=".9" fill="#7dffb2"/><circle cx="10.8" cy="18.8" r=".9" fill="#c8e4ff"/>'),
     "templates": _FOLDER, "public": _FOLDER,
 }
 # Catégories de fichiers : (couleur claire, couleur foncée) du dégradé

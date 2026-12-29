@@ -65,6 +65,94 @@ class FileActionsMixin:
                 then(mp)
         self._run_chain([devices.mount_cmd(dev)], done)
 
+    def open_network(self, url, view=None, new_tab=False):
+        """Open a network place (network.py): mounted by kio-fuse, then shown in view (the
+        active one by default) or in a new tab. kio-fuse cannot ask for a password: when the
+        server refuses, the password kept in the wallet is tried, else the user is asked, and
+        the place is mounted again with the credentials."""
+        from . import keyring, network
+        typed = network.normalize(url)
+        url = network.strip_user(typed)
+        place = next((p for p in network.load(self.settings) if p["url"] == url), None)
+        name = place["name"] if place else network.default_name(url)
+        st = {"user": network.user_of(typed) or (place["user"] if place else ""), "wallet": False}
+        self.toast(tr("Connexion à « {name} »…", name=name))
+
+        def show(path):
+            try:
+                if view is not None and not new_tab:
+                    view.navigate(path)
+                    return
+            except RuntimeError:   # its tab was closed meanwhile
+                pass
+            self._sidebar_nav(path, new_tab)
+
+        def fail(err):
+            QMessageBox.warning(self, APP_NAME, tr("Impossible d'ouvrir « {name} » :\n{error}", name=name, error=err))
+
+        def attempt(user, password=None, keep=False, from_wallet=False):
+            def mounted(path, err):
+                if not path:
+                    fail(err)
+                    return
+                network.in_thread(lambda: network.probe(path), lambda r: probed(r, path))
+
+            def probed(r, path):
+                if r == "":
+                    if user and place is not None and place["user"] != user:
+                        network.set_user(self.settings, url, user)
+                    if password is not None and keep:
+                        label = tr("Kestrel : {name} ({user})", name=name, user=user)
+                        network.in_thread(lambda: keyring.store(url, user, password, label), lambda _ok: None)
+                    show(path)
+                    return
+                if r != "denied":
+                    fail(network.friendly_error(r))
+                    return
+                if from_wallet:   # the kept password no longer works
+                    network.in_thread(lambda: keyring.forget(url, user), lambda _r: None)
+                if user and not st["wallet"]:
+                    st["wallet"] = True
+                    network.in_thread(lambda: keyring.lookup(url, user),
+                                      lambda pw: attempt(user, pw, from_wallet=True) if isinstance(pw, str) else ask(""))
+                    return
+                ask(tr("Identifiant ou mot de passe refusé par le serveur.") if password is not None else "")
+            network.mount(network.with_user(url, user, password), mounted)
+
+        def ask(error):
+            dlg = network.LoginDialog(self, name, url, st["user"], error)
+            if dlg.exec() != QDialog.Accepted:
+                return
+            user, password, keep = dlg.values()
+            st["user"], st["wallet"] = user, True
+            attempt(user, password, keep)
+        attempt(st["user"])
+
+    def add_network_place(self, name="", url=""):
+        """Add a network place (or change the one at url), then open it: the password, if any,
+        is asked at once, and a wrong address shows now rather than at the next click."""
+        from . import network
+        dlg = network.PlaceDialog(self, name, url)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        new_name, new_url = dlg.values()
+        if url and new_url != url:
+            network.remove(self.settings, url)
+        network.add(self.settings, new_name, new_url)
+        self.sidebar.refresh()
+        if new_url != url:
+            self.open_network(new_url)
+
+    def remove_network_place(self, url):
+        """Remove a network place from the sidebar, and its password from the wallet (the
+        server is not touched)."""
+        from . import keyring, network
+        place = next((p for p in network.load(self.settings) if p["url"] == url), None)
+        network.remove(self.settings, url)
+        self.sidebar.refresh()
+        if place is not None and place["user"]:   # its kept password goes too
+            network.in_thread(lambda: keyring.forget(url, place["user"]), lambda _r: None)
+
     def unmount_device(self, dev):
         """Unmount a device (it stays connected)."""
         self._leave_mounts(dev.mountpoints)

@@ -241,6 +241,7 @@ class Pane(QWidget):
         v.dropRequested.connect(self.win.run_op)
         v.restoreRequested.connect(self.win.restore_trash)
         v.emptyTrashRequested.connect(self.win.empty_trash)
+        v.networkRequested.connect(lambda url, v=v: self.win.open_network(url, view=v))
         v.set_bookmarked(v.current in self.win.bookmarks)
         if focus:
             self.bar.setCurrentIndex(i)

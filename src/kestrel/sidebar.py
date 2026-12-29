@@ -213,6 +213,11 @@ class Sidebar(QWidget):
             seen.add(r)
             add_volume(vol.displayName() or os.path.basename(r), r,
                        color_icon("usb" if r.startswith(("/run/media", "/media")) else "hdd"))
+        # network places (network.py): mounted through kio-fuse when clicked
+        from . import network
+        for place in network.load(self.win.settings):
+            it = self._entry(stg, place["name"], "net:" + place["url"], color_icon("nas"))
+            it.setToolTip(0, place["url"] + "\n" + tr("Emplacement réseau : cliquer pour l'ouvrir"))
 
     def device(self, path: str):
         """Return the device with the given /dev path, or None."""
@@ -309,6 +314,9 @@ class Sidebar(QWidget):
             if dev is not None:
                 self.win.mount_device(dev, lambda mp: self.navigate.emit(mp, new_tab))
             return
+        if p.startswith("net:"):
+            self.win.open_network(p[4:], new_tab=new_tab)
+            return
         self.navigate.emit(p, new_tab)
 
     def _menu(self, pos):
@@ -321,6 +329,19 @@ class Sidebar(QWidget):
             act.setCheckable(True)
             act.setChecked(bool(it.data(0, Qt.UserRole + 9)))
             act.toggled.connect(lambda on, k=key: self._hide_section(k, on))
+            if key == "storage":
+                m.addAction(ui_icon("plus"), tr("Ajouter un NAS ou un partage réseau…"), self.win.add_network_place)
+        elif it is not None and (it.data(0, SidebarDelegate.PATH) or "").startswith("net:"):
+            p = it.data(0, SidebarDelegate.PATH)
+            w = self.win
+            url, name = p[4:], it.text(0)
+            m.addAction(ui_icon("open"), tr("Ouvrir"), lambda: w.open_network(url))
+            m.addAction(ui_icon("tab"), tr("Ouvrir dans un nouvel onglet"), lambda: w.open_network(url, new_tab=True))
+            m.addSeparator()
+            m.addAction(ui_icon("rename"), tr("Modifier…"), lambda: w.add_network_place(name, url))
+            m.addAction(ui_icon("trash"), tr("Retirer de la liste"), lambda: w.remove_network_place(url))
+            m.addSeparator()
+            m.addAction(ui_icon("plus"), tr("Ajouter un NAS ou un partage réseau…"), w.add_network_place)
         elif it is not None:
             p = it.data(0, SidebarDelegate.PATH)
             dev = self.device(it.data(0, SidebarDelegate.DEVICE) or "")
@@ -370,6 +391,9 @@ class Sidebar(QWidget):
                 act.setChecked(dev.key in hidden)
                 act.toggled.connect(lambda on, k=dev.key: self._hide_drive(k, on))
             sec = it.parent()
+            if sec is not None and sec.data(0, SidebarDelegate.PATH) == "storage":
+                m.addSeparator()
+                m.addAction(ui_icon("plus"), tr("Ajouter un NAS ou un partage réseau…"), w.add_network_place)
             if sec is not None:
                 act = m.addAction(ui_icon("eye-off"), tr("Masquer la section « {name} »", name=sec.text(0)))
                 act.setCheckable(True)
@@ -432,6 +456,8 @@ class Sidebar(QWidget):
                     dev = self.device(it.data(0, SidebarDelegate.DEVICE) or "")
                     if dev is not None:
                         self.win.mount_device(dev, lambda mp: self.win.active_pane.new_tab(mp, focus=False))
+                elif path.startswith("net:"):
+                    self.win.open_network(path[4:], new_tab=True)
                 else:
                     self.win.active_pane.new_tab(path, focus=False)
             return True

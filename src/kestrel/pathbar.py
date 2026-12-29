@@ -19,6 +19,7 @@ class PathBar(QStackedWidget):
     """Breadcrumb address bar: clickable path segments with subfolder drop-down menus,
     collapsing into an overflow menu; switches to an editable line edit on click."""
     navigateRequested = Signal(str)
+    networkRequested = Signal(str)   # a typed network address (smb://…, \\\\nas\\share)
 
     def __init__(self):
         """Build the breadcrumb widget and the path line edit with directory completion."""
@@ -51,6 +52,14 @@ class PathBar(QStackedWidget):
         from . import trash
         if trash.is_trash_view(path):
             return [(tr("Corbeille"), path)]
+        net = self._network_root(path)
+        if net is not None:   # a network place: its name, not $XDG_RUNTIME_DIR/kio-fuse-…
+            label, root = net
+            segs, base = [(label, root)], root
+            for part in [p for p in path[len(root):].split("/") if p]:
+                base = base + "/" + part
+                segs.append((part, base))
+            return segs
         if path == HOME or path.startswith(HOME + "/"):
             segs = [(os.path.basename(HOME) or tr("Dossier personnel"), HOME)]
             rest = path[len(HOME):].strip("/")
@@ -63,6 +72,15 @@ class PathBar(QStackedWidget):
             base = base + "/" + part
             segs.append((part, base))
         return segs
+
+    def _network_root(self, path: str):
+        """(name, local root) of the network place holding path, or None (network.py)."""
+        if "/kio-fuse-" not in path:
+            return None
+        from . import network
+        from PySide6.QtCore import QSettings
+        from .core import APP_NAME
+        return network.crumb_root(path, network.load(QSettings(APP_NAME, APP_NAME)))
 
     def set_path(self, path: str):
         """Rebuild the breadcrumb buttons and separators for a new path."""
@@ -171,6 +189,10 @@ class PathBar(QStackedWidget):
         text = self.edit.text().strip()
         self.setCurrentIndex(0)
         if not text:
+            return
+        from . import network
+        if network.is_address(text):
+            self.networkRequested.emit(text)
             return
         p = os.path.expanduser(text)
         if not os.path.isabs(p):
